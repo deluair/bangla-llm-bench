@@ -1,0 +1,53 @@
+"""Offline unit tests for bench.tokens."""
+
+import csv
+from pathlib import Path
+
+from bench import tokens
+
+
+def test_text_strips_id_and_option_prefixes():
+    item = {
+        "id": "10",
+        "langs": {
+            "en": "[id 10]\nLine 1\nLine 2\nA) opt1\nB) opt2\nC) opt3\nD) opt4\n",
+            "bn": "[id 10]\nপ্রশ্ন\nA) ক\nB) খ\nC) গ\nD) ঘ\n",
+        },
+    }
+    assert tokens.text(item, "en") == "Line 1\nLine 2\nopt1\nopt2\nopt3\nopt4"
+    assert tokens.text(item, "bn") == "প্রশ্ন\nক\nখ\nগ\nঘ"
+
+
+def test_count_tokens_and_csv_quoting_with_commas(tmp_path: Path):
+    items = [
+        {
+            "id": "0",
+            "langs": {
+                "en": "[id 0]\nHello world\nA) a\nB) b\nC) c\nD) d\n",
+                "bn": "[id 0]\nহ্যালো বিশ্ব আজকে\nA) ক\nB) খ\nC) গ\nD) ঘ\n",
+            },
+        }
+    ]
+
+    class FakeEncoding:
+        def __init__(self, ids):
+            self.ids = ids
+
+    fake_tokenizers = [
+        ("OpenAI cl100k (GPT-4, GPT-3.5)", lambda: lambda s: s.split()),
+        ("Fake HF", lambda: lambda s: FakeEncoding(list(s))),
+    ]
+    rows = tokens.count_tokens(items, tokenizers=fake_tokenizers)
+    assert len(rows) == 2
+    assert rows[0][0] == "OpenAI cl100k (GPT-4, GPT-3.5)"
+
+    out_csv = tmp_path / "tokens.csv"
+    tokens.write_tokens_csv(rows, path=out_csv)
+
+    with open(out_csv, encoding="utf-8", newline="") as f:
+        parsed = list(csv.DictReader(f))
+    assert len(parsed) == 2
+    assert parsed[0]["tokenizer"] == "OpenAI cl100k (GPT-4, GPT-3.5)"
+    assert None not in parsed[0]
+    assert int(parsed[0]["tokens_en"]) > 0
+    assert int(parsed[0]["tokens_bn"]) > 0

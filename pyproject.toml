@@ -3,4 +3,18 @@ name = "bangla-llm-bench"
 version = "0.1.0"
 description = "Same questions, two languages: how much worse do LLMs do in Bengali, and how much more does it cost?"
 requires-python = ">=3.11"
-dependencies = ["pandas", "tiktoken", "tokenizers"]
+dependencies = ["pandas", "pyarrow", "tiktoken", "tokenizers"]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
