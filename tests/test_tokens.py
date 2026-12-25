@@ -79,3 +79,10 @@ def test_text_fallback_preserves_short_and_non_mcq_lines():
     # Partial option headers strip only matching prefixes and preserve plain lines intact.
     partial_item = {"id": "100", "langs": {"en": "[id 100]\nStem\nA) opt A\nB) opt B\n"}}
     assert tokens.text(partial_item, "en") == "Stem\nopt A\nopt B"
+
+    # CRLF line endings normalize identically to LF without leaving stray '\r'.
+    crlf_item = {
+        "id": "101",
+        "langs": {"en": "[id 101]\r\nQuestion?\r\nA) one\r\nB) two\r\nC) three\r\nD) four\r\n"},
+    }
+    assert tokens.text(crlf_item, "en") == "Question?\none\ntwo\nthree\nfour"

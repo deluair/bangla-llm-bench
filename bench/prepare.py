@@ -11,7 +11,10 @@ Tracks
 """
 
 import json
+import os
 import random
+import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -36,6 +39,9 @@ def fetch(raw_dir: Path = RAW, sources: dict[str, str] = SOURCES) -> None:
     """Download any missing (or empty) source dataset files atomically."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     for name, url in sources.items():
+        scheme = urllib.parse.urlparse(url).scheme
+        if scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported URL scheme {scheme!r} for {name}: {url}")
         dest = raw_dir / name
         if dest.exists() and dest.stat().st_size > 0:
             continue
@@ -59,6 +65,19 @@ def mcq(qid, question, options, passage=None) -> str:
     return head + "".join(f"{k}) {v}\n" for k, v in zip("ABCD", options, strict=True))
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write(
     task: str,
     items: list[dict],
@@ -66,26 +85,19 @@ def write(
     items_dir: Path = ITEMS,
     ids_dir: Path = IDS,
 ) -> None:
-    items_dir.mkdir(parents=True, exist_ok=True)
-    ids_dir.mkdir(parents=True, exist_ok=True)
     items_path = items_dir / f"{task}.jsonl"
-    items_tmp = items_path.with_suffix(".jsonl.tmp")
-    with open(items_tmp, "w", encoding="utf-8") as f:
-        f.writelines(json.dumps(it, ensure_ascii=False) + "\n" for it in items)
-    items_tmp.replace(items_path)
+    _write_text_atomic(items_path, "".join(json.dumps(it, ensure_ascii=False) + "\n" for it in items))
     tracked_ids = ids if ids is not None else [it["id"] for it in items]
     ids_path = ids_dir / f"{task}.json"
-    ids_tmp = ids_path.with_suffix(".json.tmp")
-    ids_tmp.write_text(json.dumps(tracked_ids, ensure_ascii=False), encoding="utf-8")
-    ids_tmp.replace(ids_path)
+    _write_text_atomic(ids_path, json.dumps(tracked_ids, ensure_ascii=False))
     langs = sorted(items[0]["langs"]) if items else []
     print(f"{task}: {len(items)} items, langs {langs}")
 
 
 def sampled(task: str, population: list[str], k: int, rng: random.Random, ids_dir: Path = IDS) -> list[str]:
     """Reuse the committed id list if present, so every run scores the same items."""
-    if k < 0:
-        raise ValueError(f"Sample size k must be non-negative, got {k}")
+    if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+        raise ValueError(f"Sample size k must be a non-negative integer, got {k!r}")
     path = ids_dir / f"{task}.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
@@ -105,36 +117,46 @@ def build_mmlu(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path = IDS
         ids = []
         for subject in sorted(en.Subject.unique()):
             ids += sorted(rng.sample(en.index[en.Subject == subject].tolist(), 5))
-    items = [
-        {
-            "id": str(i),
-            "type": "mcq",
-            "answer": en.loc[i, "Answer"],
-            "meta": {"subject": en.loc[i, "Subject"]},
-            "langs": {
-                lang: mcq(i, df.loc[i, "Question"], [df.loc[i, c] for c in "ABCD"])
-                for lang, df in (("en", en), ("bn", bn))
-            },
-        }
-        for i in map(int, ids)
-    ]
+    items = []
+    for i in map(int, ids):
+        if i not in en.index:
+            raise ValueError(f"Committed MMLU id {i!r} not found in source data.")
+        items.append(
+            {
+                "id": str(i),
+                "type": "mcq",
+                "answer": en.loc[i, "Answer"],
+                "meta": {"subject": en.loc[i, "Subject"]},
+                "langs": {
+                    lang: mcq(i, df.loc[i, "Question"], [df.loc[i, c] for c in "ABCD"])
+                    for lang, df in (("en", en), ("bn", bn))
+                },
+            }
+        )
     write("mmlu", items, items_dir=items_dir, ids_dir=ids_dir)
+
+
+def _has_four_choices(val) -> bool:
+    return hasattr(val, "__len__") and not isinstance(val, (str, bytes)) and len(val) == 4
 
 
 def build_bnexam(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path = IDS) -> None:
     df = pd.read_parquet(raw_dir / "bnmmlu_test.parquet")
-    df = df[df.choices.map(len) == 4].reset_index(drop=True)
+    df = df[df.choices.map(_has_four_choices)].reset_index(drop=True)
     by_id = {r.id: r for r in df.itertuples()}
     ids = sampled("bnexam", sorted(by_id), 300, random.Random(SEED), ids_dir=ids_dir)
-    items = [
-        {
-            "id": i,
-            "type": "mcq",
-            "answer": by_id[i].answer,
-            "langs": {"bn": mcq(i, by_id[i].question, list(by_id[i].choices))},
-        }
-        for i in ids
-    ]
+    items = []
+    for i in ids:
+        if i not in by_id:
+            raise ValueError(f"Committed bnexam id {i!r} not found in source data.")
+        items.append(
+            {
+                "id": i,
+                "type": "mcq",
+                "answer": by_id[i].answer,
+                "langs": {"bn": mcq(i, by_id[i].question, list(by_id[i].choices))},
+            }
+        )
     write("bnexam", items, items_dir=items_dir, ids_dir=ids_dir)
 
 
@@ -180,15 +202,18 @@ def build_mgsm(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path = IDS
     if len(en) != len(bn) or len(en) != 250 or not (en.answer_number == bn.answer_number).all():
         raise ValueError("MGSM English and Bengali test sets must have 250 aligned rows with matching numeric answers.")
     ids = sampled("mgsm", [str(i) for i in range(len(en))], len(en), random.Random(SEED), ids_dir=ids_dir)
-    items = [
-        {
-            "id": str(i),
-            "type": "num",
-            "answer": float(en.loc[i, "answer_number"]),
-            "langs": {"en": f"[id {i}]\n{en.loc[i, 'question']}\n", "bn": f"[id {i}]\n{bn.loc[i, 'question']}\n"},
-        }
-        for i in map(int, ids)
-    ]
+    items = []
+    for i in map(int, ids):
+        if i not in en.index:
+            raise ValueError(f"Committed MGSM id {i!r} not found in source data.")
+        items.append(
+            {
+                "id": str(i),
+                "type": "num",
+                "answer": float(en.loc[i, "answer_number"]),
+                "langs": {"en": f"[id {i}]\n{en.loc[i, 'question']}\n", "bn": f"[id {i}]\n{bn.loc[i, 'question']}\n"},
+            }
+        )
     write("mgsm", items, items_dir=items_dir, ids_dir=ids_dir)
 
 

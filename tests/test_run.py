@@ -423,3 +423,38 @@ def test_cli_validation_and_protocol_guards(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=900: ListResp(b"[]"))
     with pytest.raises(RuntimeError, match="unexpected JSON payload type"):
         run.call_api("openrouter", "qwen/qwen3-8b", "hi", {})
+
+
+def test_parse_answers_bounded_json_trailing_nonmatching_and_signed_decimals(monkeypatch: pytest.MonkeyPatch):
+    # Trailing prose after closing '}' must not overwrite parsed answers, and a trailing
+    # "answers" block with only invalid IDs must not discard an earlier valid batch block.
+    mcq_reply = (
+        '{"answers": {"1": "B", "2": "C"}}\n'
+        'Wait: for "1": "A" was a distractor.\n'
+        'Example schema: {"answers": {"example": "D"}}'
+    )
+    assert run.parse_answers(mcq_reply, kind="mcq", valid_ids={"1", "2"}) == {"1": "B", "2": "C"}
+
+    # Explicit '+' signs and leading-decimal numbers normalize cleanly while double signs reject.
+    assert run.to_number("+$50") == 50.0
+    assert run.to_number("$+50") == 50.0
+    assert run.to_number("−.5") == -0.5
+    assert run.to_number(".25") == 0.25
+    assert run.to_number("+-5") is None
+    assert run.parse_answers('{"answers": {"0": "+$50", "1": "−.5"}}', kind="num", valid_ids={"0", "1"}) == {
+        "0": 50.0,
+        "1": -0.5,
+    }
+    assert run.parse_single("ANSWER: +$42.5", kind="num") == 42.5
+    assert run.parse_single("ANSWER: -.75", kind="num") == -0.75
+
+    # Misconfigured route fails fast with PermanentError (0 sleeps) and non-dict CLI JSON raises RuntimeError.
+    sleeps: list[int] = []
+    bad_cfg = run.call({"model": "orphan"}, "hi", sleep_fn=sleeps.append)
+    assert "PermanentError" in bad_cfg["error"] and sleeps == []
+
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+    )
+    with pytest.raises(RuntimeError, match="expected JSON object"):
+        run.call_cli("agy", "gemini-3.8-flash", "hi", {})

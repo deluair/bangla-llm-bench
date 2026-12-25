@@ -7,7 +7,9 @@ import argparse
 import csv
 import json
 import math
+import os
 import sys
+import tempfile
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -182,15 +184,20 @@ def load_run(task: str, key: str, root: Path = ROOT):
         batch_id = _batch_key(r, f)
         if finished(r):
             done_batches[lang].add(batch_id)
-        got.setdefault(lang, {}).update(r.get("answers") or {})
+        answers = r.get("answers")
+        if isinstance(answers, dict):
+            got.setdefault(lang, {}).update(answers)
+        batch_answers = r.get("answers_batch")
+        if not isinstance(batch_answers, dict):
+            batch_answers = {}
         single += sum(
             1 for k, v in (r.get("single") or {}).items()
-            if isinstance(v, dict) and v.get("answer") is not None and k not in (r.get("answers_batch") or {})
+            if isinstance(v, dict) and v.get("answer") is not None and k not in batch_answers
         )
-        u = r.get("usage") or {}
-        pt = u.get("prompt_tokens") or 0
-        if pt > 0:
-            ptok_by_batch.setdefault(batch_id, {})[lang] = pt
+        u = r.get("usage")
+        pt_raw = u.get("prompt_tokens") if isinstance(u, dict) else None
+        if isinstance(pt_raw, (int, float)) and not isinstance(pt_raw, bool) and math.isfinite(pt_raw) and pt_raw > 0:
+            ptok_by_batch.setdefault(batch_id, {})[lang] = pt_raw
         rec_cost = _record_cost(r)
         if rec_cost is not None:
             cost_total += rec_cost
@@ -344,25 +351,49 @@ def _format_cell(col: str, val) -> str:
     return str(val)
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write_outputs(rows: list[dict], root: Path = ROOT) -> tuple[str, int, int]:
     results_dir = root / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
-    with open(results_dir / "scores.csv", "w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(SCORE_COLS)
-        for r in rows:
-            writer.writerow([_format_cell(c, r.get(c)) for c in SCORE_COLS])
+    scores_path = results_dir / "scores.csv"
+    fd, tmp_name = tempfile.mkstemp(dir=results_dir, prefix=".scores.csv.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f, lineterminator="\n")
+            writer.writerow(SCORE_COLS)
+            for r in rows:
+                writer.writerow([_format_cell(c, r.get(c)) for c in SCORE_COLS])
+        tmp.replace(scores_path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     table, n_complete, n_partial = format_leaderboard(rows)
-    (results_dir / "leaderboard.md").write_text(table, encoding="utf-8")
+    _write_text_atomic(results_dir / "leaderboard.md", table)
     return table, n_complete, n_partial
 
 
 def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> str:
     """Compute reproducible econometric diagnostics across all complete models."""
     roster = load_roster(root)
-    items_by_task = {t: load_items(t, root=root) for t in tracks}
+    items_by_task = {t: items for t in tracks if (items := load_items(t, root=root))}
+    active_tracks = list(items_by_task)
     ok_all: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
     for m in roster:
+        if not active_tracks:
+            break
         per_task: dict[str, dict[str, dict[str, int]]] = {}
         complete = True
         for t, items in items_by_task.items():
@@ -385,7 +416,7 @@ def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> st
     order = sorted(
         ok_all,
         key=lambda m: (
-            -sum(sum(ok_all[m][t]["bn"].values()) / len(items_by_task[t]) for t in tracks),
+            -sum(sum(ok_all[m][t]["bn"].values()) / len(items_by_task[t]) for t in active_tracks),
             -sum(
                 (sum(ok_all[m][t]["bn"].values()) - sum(ok_all[m][t]["en"].values())) / len(items_by_task[t])
                 for t in PAIRED
@@ -478,7 +509,7 @@ def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> st
                 rec = json.loads(f.read_text(encoding="utf-8"))
                 ab = rec.get("answers_batch") or {}
                 for k, entry in (rec.get("single") or {}).items():
-                    if k in ab or entry.get("answer") is not None or k not in items:
+                    if not isinstance(entry, dict) or k in ab or entry.get("answer") is not None or k not in items:
                         continue
                     reparsed = run.parse_single(entry.get("text"), kind=kind)
                     if reparsed is not None:

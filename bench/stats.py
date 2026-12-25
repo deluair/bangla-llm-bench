@@ -20,7 +20,7 @@ def paired_contingency(ok_en: Sequence[int], ok_bn: Sequence[int]) -> tuple[int,
         raise ValueError(f"Mismatched lengths: {len(ok_en)} vs {len(ok_bn)}")
     n11 = n10 = n01 = n00 = 0
     for e, b in zip(ok_en, ok_bn, strict=True):
-        if e not in (0, 1) or b not in (0, 1):
+        if isinstance(e, bool) or isinstance(b, bool) or e not in (0, 1) or b not in (0, 1):
             raise ValueError(f"Expected binary outcomes in {{0, 1}}, got ({e!r}, {b!r})")
         if e and b:
             n11 += 1
@@ -95,6 +95,8 @@ def wilson_ci(k: int, n: int, z: float = Z_95) -> tuple[float, float]:
         return 0.0, 1.0
     p = k / n
     z2 = z * z
+    if not math.isfinite(z2):
+        return 0.0, 1.0
     denom = 1.0 + z2 / n
     center = (p + z2 / (2.0 * n)) / denom
     half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom

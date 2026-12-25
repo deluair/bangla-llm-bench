@@ -43,10 +43,10 @@ SINGLE = {
     "num": "Solve this math word problem. End your reply with a line of the form: ANSWER: <number>\n\n",
 }
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯−–", "0123456789--")
-# Signed number with optional currency ($/৳) before or after minus (ASCII '-', Unicode minus '−', en-dash '–').
+# Signed number with optional currency ($/৳) before or after sign (+, ASCII '-', Unicode minus '−', en-dash '–').
 SIGNED_CURR_NUM = (
-    r"(?:[-\u2212\u2013]\s*(?:\\?\$|৳)\s*|\s*(?:\\?\$|৳)\s*[-\u2212\u2013]?|[-\u2212\u2013]?)"
-    r"[\d০-৯][\d০-৯,]*(?:\.[\d০-৯]+)?"
+    r"(?:[-+\u2212\u2013]\s*(?:\\?\$|৳)\s*|\s*(?:\\?\$|৳)\s*[-+\u2212\u2013]?|[-+\u2212\u2013]?)"
+    r"(?:[\d০-৯][\d০-৯,]*(?:\.[\d০-৯]+)?|\.[\d০-৯]+)"
 )
 NON_RETRYABLE_HTTP_CODES = frozenset({400, 401, 403, 404})
 PERMANENT_CONTENT_HTTP_CODES = frozenset({400})
@@ -115,19 +115,25 @@ def call_api(provider: str, model: str, prompt: str, extra: dict) -> dict:
         raise RuntimeError(f"{provider}: unexpected JSON payload type {type(d).__name__}")
     if "error" in d and not d.get("choices"):
         raise RuntimeError(f"{provider}: {str(d['error'])[:300]}")
-    choices = d.get("choices") or []
-    if not choices:
-        raise RuntimeError(f"{provider}: empty choices in response")
-    msg = choices[0].get("message") or {}
+    choices = d.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise RuntimeError(f"{provider}: empty or malformed choices in response")
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict):
+        msg = {}
     return {"text": msg.get("content") or "", "usage": d.get("usage"), "served_by": d.get("provider")}
 
 
 def _parse_json_stdout(cli: str, out: subprocess.CompletedProcess) -> dict:
     try:
-        return json.loads(out.stdout)
+        parsed = json.loads(out.stdout)
     except json.JSONDecodeError as e:
         detail = (out.stderr or out.stdout or str(e))[-300:]
         raise RuntimeError(f"{cli} rc={out.returncode}: {detail}") from e
+    if not isinstance(parsed, dict):
+        detail = (out.stderr or out.stdout)[-300:]
+        raise RuntimeError(f"{cli} rc={out.returncode}: expected JSON object, got {type(parsed).__name__}: {detail}")
+    return parsed
 
 
 def call_cli(cli: str, model: str, prompt: str, extra: dict) -> dict:
@@ -201,19 +207,21 @@ def to_number(s: str | None) -> float | None:
     cleaned = str(s).translate(BN_DIGITS).replace(",", "").strip()
     if not cleaned or "_" in cleaned:
         return None
-    neg = False
-    if cleaned.startswith("-"):
-        neg = True
+    sign = ""
+    if cleaned[0] in "-+":
+        sign = cleaned[0]
         cleaned = cleaned[1:].strip()
     if cleaned.startswith("\\$"):
         cleaned = cleaned[2:].strip()
     elif cleaned and cleaned[0] in "$৳":
         cleaned = cleaned[1:].strip()
-    if cleaned.startswith("-") and not neg:
-        neg = True
+    if not sign and cleaned and cleaned[0] in "-+":
+        sign = cleaned[0]
         cleaned = cleaned[1:].strip()
+    if not cleaned or cleaned[0] in "-+":
+        return None
     try:
-        val = float(("-" if neg else "") + cleaned)
+        val = float(sign + cleaned)
     except ValueError:
         return None
     if not math.isfinite(val):
@@ -221,28 +229,58 @@ def to_number(s: str | None) -> float | None:
     return 0.0 if val == 0.0 else val
 
 
+def _slice_json_object(text: str, start: int) -> str:
+    """If text[start:] begins with '{' (after whitespace) and closes cleanly, return only that object."""
+    pos = start
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    if pos >= n or text[pos] != "{":
+        return text[start:]
+    depth = 0
+    in_str = False
+    esc = False
+    for idx in range(pos, n):
+        ch = text[idx]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[pos:idx + 1]
+    return text[pos:]
+
+
 def parse_answers(text: str | None, kind: str = "mcq", valid_ids: set[str] | None = None) -> dict:
-    """Extract id -> answer pairs after the last '"answers":' JSON key (tolerant of truncated JSON)."""
+    """Extract id -> answer pairs after the last valid '"answers":' JSON key (tolerant of truncated JSON)."""
     if not text:
         return {}
     key = r'"(?:\[?id\s*)?([\w-]+)\]?"\s*:\s*'
     matches = list(re.finditer(r'"answers"\s*:', text))
     if not matches:
         return {}
-    parsed: dict = {}
     for m in reversed(matches):
-        chunk = text[m.start():]
+        chunk = _slice_json_object(text, m.end())
         if kind == "mcq":
             cand = {k: v.upper() for k, v in re.findall(key + r'"\s*\(?([A-Da-d])\b', chunk)}
         else:
             pairs = re.findall(key + r'"?\s*(' + SIGNED_CURR_NUM + ")", chunk)
             cand = {k: n for k, v in pairs if (n := to_number(v)) is not None}
+        if valid_ids is not None:
+            cand = {k: v for k, v in cand.items() if k in valid_ids}
         if cand:
-            parsed = cand
-            break
-    if valid_ids is not None:
-        return {k: v for k, v in parsed.items() if k in valid_ids}
-    return parsed
+            return cand
+    return {}
 
 
 def parse_single(text: str | None, kind: str = "mcq"):
@@ -278,6 +316,9 @@ def parse_single(text: str | None, kind: str = "mcq"):
 
 
 def call(cfg: dict, prompt: str, retries: int = 3, sleep_fn=time.sleep) -> dict:
+    if ("cli" in cfg) == ("provider" in cfg) or not cfg.get("model"):
+        err = PermanentError("Model config must specify 'model' and exactly one of 'cli' or 'provider'")
+        return {"text": "", "error": repr(err)[:500]}
     r = {}
     for attempt in range(retries):
         try:
@@ -287,8 +328,13 @@ def call(cfg: dict, prompt: str, retries: int = 3, sleep_fn=time.sleep) -> dict:
         except PermanentError as e:
             return {"text": "", "error": repr(e)[:500]}
         except urllib.error.HTTPError as e:
+            code = e.code
             r = {"text": "", "error": repr(e)[:500]}
-            if e.code in NON_RETRYABLE_HTTP_CODES:
+            try:
+                e.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if code in NON_RETRYABLE_HTTP_CODES:
                 return r
             if attempt + 1 < retries:
                 sleep_fn(15 * (attempt + 1))

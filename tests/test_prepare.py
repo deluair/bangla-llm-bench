@@ -245,3 +245,36 @@ def test_fetch_rejects_empty_body_and_belebele_validates_answer_num(tmp_path: Pa
 
     with pytest.raises(ValueError, match="non-negative"):
         prepare.sampled("bad", ["a"], -1, random.Random(0), ids_dir=ids_dir)
+
+
+def test_fetch_rejects_non_http_scheme_and_bnexam_guards_null_choices(tmp_path: Path):
+    with pytest.raises(ValueError, match="Unsupported URL scheme"):
+        prepare.fetch(raw_dir=tmp_path, sources={"secret.txt": "file:///etc/passwd"})
+
+    with pytest.raises(ValueError, match="non-negative integer"):
+        prepare.sampled("bad", ["a"], True, random.Random(0), ids_dir=tmp_path)  # type: ignore[arg-type]
+
+    raw_dir = tmp_path / "raw"
+    items_dir = tmp_path / "items"
+    ids_dir = tmp_path / "ids"
+    raw_dir.mkdir()
+    ids_dir.mkdir()
+
+    # Null/None choices row must be filtered cleanly rather than raising TypeError on len(None).
+    df = pd.DataFrame(
+        {
+            "id": ["ok-1", "bad-null"],
+            "question": ["বাংলা প্রশ্ন", "অসম্পূর্ণ"],
+            "choices": [["ক", "খ", "গ", "ঘ"], None],
+            "answer": ["A", "B"],
+        }
+    )
+    df.to_parquet(raw_dir / "bnmmlu_test.parquet", index=False)
+    prepare.build_bnexam(raw_dir=raw_dir, items_dir=items_dir, ids_dir=ids_dir)
+    out = [json.loads(line) for line in (items_dir / "bnexam.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [it["id"] for it in out] == ["ok-1"]
+
+    # Missing committed id must raise a descriptive ValueError.
+    (ids_dir / "bnexam.json").write_text(json.dumps(["missing-id"]), encoding="utf-8")
+    with pytest.raises(ValueError, match="not found in source data"):
+        prepare.build_bnexam(raw_dir=raw_dir, items_dir=items_dir, ids_dir=ids_dir)

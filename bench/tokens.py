@@ -6,7 +6,9 @@ Writes results/tokens.csv.
 
 import csv
 import json
+import os
 import re
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,7 +25,7 @@ def text(it: dict, lang: str) -> str:
     Matches the four trailing option headers ('A) '..'D) ') explicitly so multi-line options
     are handled cleanly without slicing option continuation lines.
     """
-    lines = it["langs"][lang].rstrip("\n").split("\n")[1:]
+    lines = it["langs"][lang].rstrip("\r\n").splitlines()[1:]
     expected = ["D", "C", "B", "A"]
     opt_indices: dict[str, int] = {}
     search_idx = len(lines) - 1
@@ -86,12 +88,17 @@ def count_tokens(items: list[dict], tokenizers=TOKENIZERS) -> list[tuple[str, in
 
 def write_tokens_csv(rows: list[tuple[str, int, int, str]], path: Path = ROOT / "results/tokens.csv") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["tokenizer", "tokens_en", "tokens_bn", "bn_over_en"])
-        writer.writerows(rows)
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f, lineterminator="\n")
+            writer.writerow(["tokenizer", "tokens_en", "tokens_bn", "bn_over_en"])
+            writer.writerows(rows)
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def main() -> None:

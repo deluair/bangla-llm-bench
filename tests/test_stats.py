@@ -158,3 +158,15 @@ def test_wilson_holm_and_bootstrap_reject_nan_inf_and_invalid_params():
         stats.stratified_bootstrap_ci([[0.0, float("inf")]], reps=10)
     with pytest.raises(ValueError, match="finite"):
         stats.cluster_bootstrap_ci([[0.0, float("-inf")]], reps=10)
+
+
+def test_paired_contingency_rejects_bool_and_wilson_handles_extreme_z():
+    with pytest.raises(ValueError, match="binary"):
+        stats.paired_contingency([True], [1])  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="binary"):
+        stats.paired_contingency([0], [False])  # type: ignore[list-item]
+
+    # Huge finite z where z*z overflows IEEE-754 float must return (0.0, 1.0), never (nan, nan).
+    lo, hi = stats.wilson_ci(5, 10, z=1e200)
+    assert (lo, hi) == (0.0, 1.0)
+    assert math.isfinite(lo) and math.isfinite(hi)

@@ -371,3 +371,54 @@ def test_format_leaderboard_and_diagnostics_on_subset_tracks(tmp_path: Path):
     assert "Pooled 1-Item Paired Inference" in diag
     assert "STEM" in diag
     assert "Humanities" not in diag
+
+
+def test_format_diagnostics_empty_track_and_non_numeric_prompt_tokens(tmp_path: Path):
+    # Empty track item file must not trigger StopIteration or ZeroDivisionError in format_diagnostics,
+    # and malformed prompt_tokens / single entries must not crash load_run or format_diagnostics.
+    (tmp_path / "models.toml").write_text(
+        '[models.m1]\nprovider = "openrouter"\nmodel = "org/m1"\nsize = "small"\n',
+        encoding="utf-8",
+    )
+    items_dir = tmp_path / "data/items"
+    items_dir.mkdir(parents=True)
+    (items_dir / "mmlu.jsonl").write_text("", encoding="utf-8")
+    (items_dir / "mgsm.jsonl").write_text(
+        json.dumps({"id": "0", "type": "num", "answer": 5.0, "langs": {"en": "e", "bn": "b"}}) + "\n",
+        encoding="utf-8",
+    )
+    raw_dir = tmp_path / "results/raw/mgsm/m1"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "en_00.json").write_text(
+        json.dumps(
+            {
+                "lang": "en",
+                "batch": 0,
+                "ids": ["0"],
+                "single": {"0": None},
+                "answers": {"0": 5.0},
+                "usage": {"prompt_tokens": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (raw_dir / "bn_00.json").write_text(
+        json.dumps(
+            {
+                "lang": "bn",
+                "batch": 0,
+                "ids": ["0"],
+                "single": {},
+                "answers": {"0": 5.0},
+                "usage": {"prompt_tokens": "bad"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, ptok, _, _, done = score.load_run("mgsm", "m1", root=tmp_path)
+    assert ptok == {}
+    assert done == {"en": 1, "bn": 1}
+
+    diag = score.format_diagnostics(root=tmp_path, tracks={"mmlu": "MMLU", "mgsm": "MGSM"})
+    assert "Pooled 1-Item Paired Inference" in diag
+    assert "m1" in diag
