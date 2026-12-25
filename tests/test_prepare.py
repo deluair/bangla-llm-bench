@@ -88,6 +88,12 @@ def test_fetch_atomic_download_and_skip_cached(tmp_path: Path, monkeypatch: pyte
     prepare.fetch(raw_dir=tmp_path, sources=sources)
     assert len(calls) == 1
 
+    # Zero-byte cached file is treated as broken and re-downloaded.
+    (tmp_path / "sample.txt").write_bytes(b"")
+    prepare.fetch(raw_dir=tmp_path, sources=sources)
+    assert len(calls) == 2
+    assert (tmp_path / "sample.txt").read_bytes() == b"hello-world"
+
 
 def test_fetch_cleans_part_file_on_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def broken_urlopen(req, timeout=300):
@@ -176,3 +182,27 @@ def test_builders_end_to_end_synthetic(tmp_path: Path):
     mgsm_items = [json.loads(line) for line in (items_dir / "mgsm.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(mgsm_items) == 250
     assert mgsm_items[42]["answer"] == 42.0
+
+
+def test_builders_raise_value_error_on_misalignment(tmp_path: Path):
+    raw_dir = tmp_path / "raw"
+    items_dir = tmp_path / "items"
+    ids_dir = tmp_path / "ids"
+    raw_dir.mkdir()
+
+    en_df = pd.DataFrame(
+        {"Question": ["Q0"], "A": ["a"], "B": ["b"], "C": ["c"], "D": ["d"], "Answer": ["A"], "Subject": ["math"]}
+    )
+    bn_df = en_df.copy()
+    bn_df["Answer"] = ["B"]
+    en_df.to_csv(raw_dir / "mmlu_EN.csv", index=False)
+    bn_df.to_csv(raw_dir / "mmlu_BN-BD.csv", index=False)
+    with pytest.raises(ValueError, match="misaligned"):
+        prepare.build_mmlu(raw_dir=raw_dir, items_dir=items_dir, ids_dir=ids_dir)
+
+    mgsm_en = pd.DataFrame({"question": ["q0"], "answer_number": [1]})
+    mgsm_bn = pd.DataFrame({"question": ["প্রশ্ন"], "answer_number": [2]})
+    mgsm_en.to_parquet(raw_dir / "mgsm_en.parquet", index=False)
+    mgsm_bn.to_parquet(raw_dir / "mgsm_bn.parquet", index=False)
+    with pytest.raises(ValueError, match="250 aligned rows"):
+        prepare.build_mgsm(raw_dir=raw_dir, items_dir=items_dir, ids_dir=ids_dir)

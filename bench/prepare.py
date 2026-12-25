@@ -33,11 +33,11 @@ SOURCES = {
 
 
 def fetch(raw_dir: Path = RAW, sources: dict[str, str] = SOURCES) -> None:
-    """Download any missing source dataset files atomically."""
+    """Download any missing (or empty) source dataset files atomically."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     for name, url in sources.items():
         dest = raw_dir / name
-        if dest.exists():
+        if dest.exists() and dest.stat().st_size > 0:
             continue
         print("download", name)
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -85,7 +85,8 @@ def sampled(task: str, population: list[str], k: int, rng: random.Random, ids_di
 def build_mmlu(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path = IDS) -> None:
     en = pd.read_csv(raw_dir / "mmlu_EN.csv")
     bn = pd.read_csv(raw_dir / "mmlu_BN-BD.csv")
-    assert len(en) == len(bn) and (en.Answer == bn.Answer).all() and (en.Subject == bn.Subject).all()
+    if len(en) != len(bn) or not (en.Answer == bn.Answer).all() or not (en.Subject == bn.Subject).all():
+        raise ValueError("MMLU English and Bengali datasets are misaligned in row count, answers, or subjects.")
     path = ids_dir / "mmlu.json"
     if path.exists():
         ids = json.loads(path.read_text(encoding="utf-8"))
@@ -98,10 +99,10 @@ def build_mmlu(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path = IDS
         {
             "id": str(i),
             "type": "mcq",
-            "answer": en.Answer[i],
-            "meta": {"subject": en.Subject[i]},
+            "answer": en.loc[i, "Answer"],
+            "meta": {"subject": en.loc[i, "Subject"]},
             "langs": {
-                lang: mcq(i, df.Question[i], [df[c][i] for c in "ABCD"])
+                lang: mcq(i, df.loc[i, "Question"], [df.loc[i, c] for c in "ABCD"])
                 for lang, df in (("en", en), ("bn", bn))
             },
         }
@@ -134,7 +135,8 @@ def build_belebele(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path =
             for r in map(json.loads, f):
                 rows.setdefault((r["link"], r["question_number"]), {})[lang] = r
     paired = {f"{n}:{link}": v for (link, n), v in rows.items() if len(v) == 2}
-    assert all(v["bn"]["correct_answer_num"] == v["en"]["correct_answer_num"] for v in paired.values())
+    if not all(v["bn"]["correct_answer_num"] == v["en"]["correct_answer_num"] for v in paired.values()):
+        raise ValueError("Belebele Bengali and English answer keys disagree on one or more paired items.")
     ids = sampled("belebele", sorted(paired), 300, random.Random(SEED), ids_dir=ids_dir)
     items = []
     for n, i in enumerate(ids):
@@ -157,15 +159,17 @@ def build_belebele(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path =
 def build_mgsm(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path = IDS) -> None:
     en = pd.read_parquet(raw_dir / "mgsm_en.parquet")
     bn = pd.read_parquet(raw_dir / "mgsm_bn.parquet")
-    assert len(en) == len(bn) == 250 and (en.answer_number == bn.answer_number).all()
+    if len(en) != len(bn) or len(en) != 250 or not (en.answer_number == bn.answer_number).all():
+        raise ValueError("MGSM English and Bengali test sets must have 250 aligned rows with matching numeric answers.")
+    ids = sampled("mgsm", [str(i) for i in range(len(en))], len(en), random.Random(SEED), ids_dir=ids_dir)
     items = [
         {
             "id": str(i),
             "type": "num",
-            "answer": float(en.answer_number[i]),
-            "langs": {"en": f"[id {i}]\n{en.question[i]}\n", "bn": f"[id {i}]\n{bn.question[i]}\n"},
+            "answer": float(en.loc[i, "answer_number"]),
+            "langs": {"en": f"[id {i}]\n{en.loc[i, 'question']}\n", "bn": f"[id {i}]\n{bn.loc[i, 'question']}\n"},
         }
-        for i in range(250)
+        for i in map(int, ids)
     ]
     write("mgsm", items, items_dir=items_dir, ids_dir=ids_dir)
 

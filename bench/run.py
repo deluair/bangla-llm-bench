@@ -44,6 +44,8 @@ SINGLE = {
 }
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 NUM = r"-?[\d০-৯][\d০-৯,]*(?:\.[\d০-৯]+)?"
+# Signed number with optional currency ($/৳) before or after minus (e.g. "-$82.5", "৳-500", "৳৫০০").
+SIGNED_CURR_NUM = r"(?:-\s*(?:\\?\$|৳)\s*|\s*(?:\\?\$|৳)\s*-?|-?)[\d০-৯][\d০-৯,]*(?:\.[\d০-৯]+)?"
 NON_RETRYABLE_HTTP_CODES = frozenset({400, 401, 403, 404})
 STRIPPED_CLI_ENV_KEYS = frozenset({"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"})
 
@@ -129,8 +131,13 @@ def call_cli(cli: str, model: str, prompt: str, extra: dict) -> dict:
                 stdin=subprocess.DEVNULL, check=False, env=env,
             )
             d = _parse_json_stdout("claude", out)
-            if d.get("is_error") or str(d.get("result", "")).startswith(("Failed to authenticate", "API Error")):
-                raise RuntimeError(f"claude: {str(d.get('result'))[:300]}")
+            if (
+                out.returncode != 0
+                or d.get("is_error")
+                or str(d.get("result", "")).startswith(("Failed to authenticate", "API Error"))
+            ):
+                detail = str(d.get("result") or out.stderr or out.stdout)[:300]
+                raise RuntimeError(f"claude rc={out.returncode}: {detail}")
             return {"text": d.get("result") or "", "usage": d.get("usage"), "cost_usd": d.get("total_cost_usd")}
         if cli == "codex":
             last = Path(tmp) / "last.txt"
@@ -168,8 +175,9 @@ def call_cli(cli: str, model: str, prompt: str, extra: dict) -> dict:
                 stdin=subprocess.DEVNULL, check=False, env=env,
             )
             d = _parse_json_stdout("agy", out)
-            if not d.get("response"):
-                raise RuntimeError(f"agy rc={out.returncode}: {out.stderr[-300:]}")
+            if out.returncode != 0 or d.get("error") or not d.get("response"):
+                detail = str(d.get("error") or out.stderr or out.stdout)[-300:]
+                raise RuntimeError(f"agy rc={out.returncode}: {detail}")
             return {"text": d["response"], "usage": d.get("usage")}
     raise PermanentError(f"Unknown CLI route: {cli}")
 
@@ -177,8 +185,22 @@ def call_cli(cli: str, model: str, prompt: str, extra: dict) -> dict:
 def to_number(s: str | None) -> float | None:
     if s is None:
         return None
+    cleaned = str(s).translate(BN_DIGITS).replace(",", "").strip()
+    if not cleaned:
+        return None
+    neg = False
+    if cleaned.startswith("-"):
+        neg = True
+        cleaned = cleaned[1:].strip()
+    if cleaned.startswith("\\$"):
+        cleaned = cleaned[2:].strip()
+    elif cleaned and cleaned[0] in "$৳":
+        cleaned = cleaned[1:].strip()
+    if cleaned.startswith("-") and not neg:
+        neg = True
+        cleaned = cleaned[1:].strip()
     try:
-        val = float(str(s).translate(BN_DIGITS).replace(",", "").strip())
+        val = float(("-" if neg else "") + cleaned)
     except ValueError:
         return None
     return val if math.isfinite(val) else None
@@ -195,7 +217,7 @@ def parse_answers(text: str | None, kind: str = "mcq", valid_ids: set[str] | Non
     if kind == "mcq":
         parsed = {k: v.upper() for k, v in re.findall(key + r'"\s*\(?([A-Da-d])\b', text[at:])}
     else:
-        pairs = re.findall(key + r'"?\s*(?:\$|৳)?\s*(' + NUM + ")", text[at:])
+        pairs = re.findall(key + r'"?\s*(' + SIGNED_CURR_NUM + ")", text[at:])
         parsed = {k: n for k, v in pairs if (n := to_number(v)) is not None}
     if valid_ids is not None:
         return {k: v for k, v in parsed.items() if k in valid_ids}
@@ -212,7 +234,25 @@ def parse_single(text: str | None, kind: str = "mcq"):
         # Accept a standalone lowercase option reply ("b", "(c)", "d.") without matching "a" in prose.
         solo = re.fullmatch(r"\s*\(?([A-Da-d])\)?\.?\s*", text)
         return solo.group(1).upper() if solo else None
-    m = re.findall(r"ANSWER\**\s*:\s*\**\s*(?:\$|৳)?\s*(" + NUM + ")", text, flags=re.IGNORECASE)
+    # 1. Explicit English "ANSWER:" marker (with optional markdown bold, currency, or LaTeX \boxed{...})
+    m = re.findall(
+        r"ANSWER\**\s*:\s*\**\s*(?:\$?\\boxed\{\s*)?(" + SIGNED_CURR_NUM + ")",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        return to_number(m[-1])
+    # 2. LaTeX \boxed{...} final answer fallback (common in small math-tuned models)
+    m = re.findall(r"\\boxed\{\s*(" + SIGNED_CURR_NUM + r")\s*\}", text)
+    if m:
+        return to_number(m[-1])
+    # 3. Bengali answer markers ("উত্তর:", "উত্তরঃ", "উত্তরটি হল", "চূড়ান্ত উত্তর হল")
+    m = re.findall(
+        r"(?:চূড়ান্ত\s+)?উত্তর(?:টি)?\s*(?:হল|হলো)?\s*[:ঃ]?\s*\**\s*(?:হল|হলো)?\s*[:ঃ]?\s*\**\s*("
+        + SIGNED_CURR_NUM
+        + ")",
+        text,
+    )
     return to_number(m[-1]) if m else None
 
 
@@ -245,12 +285,20 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
     tmp.replace(path)
 
 
+def _is_permanent_batch_error(rec: dict) -> bool:
+    err = rec.get("error") or ""
+    return any(f"HTTPError {code}" in err for code in NON_RETRYABLE_HTTP_CODES)
+
+
 def run_batch(cfg: dict, task: str, key: str, lang: str, idx: int, batch: list[dict], root: Path = ROOT) -> dict:
     kind = batch[0]["type"]
     valid_ids = {str(it["id"]) for it in batch}
     path = root / "results/raw" / task / key / f"{lang}_{idx:02d}.json"
     rec = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-    if rec is None or rec.get("error") or not rec.get("text"):
+    existing_single = rec.get("single", {}) if rec else {}
+    # Do not re-run (or wipe paid single re-asks on) a batch that already failed with a permanent HTTP 4xx error.
+    need_batch_call = rec is None or (not _is_permanent_batch_error(rec) and (rec.get("error") or not rec.get("text")))
+    if need_batch_call:
         t0 = time.time()
         r = call(cfg, build_prompt(batch, lang))
         rec = {
@@ -259,17 +307,27 @@ def run_batch(cfg: dict, task: str, key: str, lang: str, idx: int, batch: list[d
             "seconds": round(time.time() - t0, 1),
             **r,
         }
+        if existing_single:
+            rec["single"] = existing_single
     rec["answers_batch"] = parse_answers(rec.get("text", ""), kind, valid_ids=valid_ids)
     single = rec.get("single", {})
     for it in batch:
         k = str(it["id"])
-        if k in rec["answers_batch"] or single.get(k, {}).get("answer") is not None:
+        prev = single.get(k) or {}
+        if k in rec["answers_batch"] or prev.get("answer") is not None:
+            continue
+        if any(f"HTTPError {code}" in (prev.get("error") or "") for code in NON_RETRYABLE_HTTP_CODES):
             continue
         r = call(cfg, SINGLE[kind] + it["langs"][lang])
-        single[k] = {
+        entry = {
             "text": r.get("text", "")[-2000:], "error": r.get("error"), "usage": r.get("usage"),
             "answer": parse_single(r.get("text", ""), kind),
         }
+        if r.get("cost_usd") is not None:
+            entry["cost_usd"] = r["cost_usd"]
+        if r.get("served_by") is not None:
+            entry["served_by"] = r["served_by"]
+        single[k] = entry
     rec["single"] = single
     rec["answers"] = {
         **{k: v["answer"] for k, v in single.items() if k in valid_ids and v.get("answer") is not None},
@@ -287,6 +345,10 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only the first N batches per language (pilot)")
     a = ap.parse_args()
+    if a.workers < 1:
+        sys.exit(f"--workers must be >= 1, got {a.workers}")
+    if a.limit < 0:
+        sys.exit(f"--limit must be >= 0, got {a.limit}")
     roster = tomllib.loads((ROOT / "models.toml").read_text(encoding="utf-8"))["models"]
     if a.model not in roster:
         sys.exit(f"Unknown model {a.model!r}. Valid keys: {', '.join(roster)}")

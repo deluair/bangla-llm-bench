@@ -10,6 +10,13 @@ mkdir -p logs
 
 if [[ $# -gt 0 ]]; then
   models=("$@")
+  uv run python - "${models[@]}" <<'PY'
+import pathlib, sys, tomllib
+roster = tomllib.loads(pathlib.Path("models.toml").read_text(encoding="utf-8"))["models"]
+unknown = [m for m in sys.argv[1:] if m not in roster]
+if unknown:
+    sys.exit(f"Unknown model key(s): {', '.join(unknown)}. Valid keys: {', '.join(roster)}")
+PY
 else
   models=()
   while IFS= read -r key; do

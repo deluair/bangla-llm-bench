@@ -16,8 +16,14 @@ def test_to_number_ascii_and_bengali():
     assert run.to_number("42") == 42.0
     assert run.to_number("1,234.5") == 1234.5
     assert run.to_number("-18") == -18.0
+    assert run.to_number("-$82.5") == -82.5
+    assert run.to_number("৳-500") == -500.0
+    assert run.to_number("-৳৫০০") == -500.0
+    assert run.to_number("\\$1,250") == 1250.0
     assert run.to_number("১২,৩৪৫.৬") == 12345.6
     assert run.to_number("০") == 0.0
+    assert run.to_number("--5") is None
+    assert run.to_number("-$ -5") is None
     assert run.to_number("NaN") is None
     assert run.to_number("inf") is None
     assert run.to_number("not-a-number") is None
@@ -40,8 +46,14 @@ def test_parse_answers_mcq_and_valid_ids_filter():
 
 
 def test_parse_answers_num_bengali_and_currency():
-    text = '{"answers": {"0": "$1,250", "1": "৳৫০০", "2": -7.5}}'
-    assert run.parse_answers(text, kind="num") == {"0": 1250.0, "1": 500.0, "2": -7.5}
+    text = '{"answers": {"0": "$1,250", "1": "৳৫০০", "2": -7.5, "3": "-$82.5", "4": "-৳১২০"}}'
+    assert run.parse_answers(text, kind="num") == {
+        "0": 1250.0,
+        "1": 500.0,
+        "2": -7.5,
+        "3": -82.5,
+        "4": -120.0,
+    }
     assert run.parse_answers("", kind="num") == {}
     assert run.parse_answers(None, kind="mcq") == {}
 
@@ -55,8 +67,15 @@ def test_parse_single_mcq_and_num():
     assert run.parse_single(None, kind="mcq") is None
 
     assert run.parse_single("Step 1... ANSWER: $1,200", kind="num") == 1200.0
+    assert run.parse_single("Step 1... ANSWER: -$82.50", kind="num") == -82.5
     assert run.parse_single("উত্তর... Answer: **৳৭২**", kind="num") == 72.0
     assert run.parse_single("Final **ANSWER**: 42.5", kind="num") == 42.5
+    assert run.parse_single("ANSWER: $\\boxed{0}$", kind="num") == 0.0
+    assert run.parse_single("Final Answer: The final answer is $\\boxed{30}$", kind="num") == 30.0
+    assert run.parse_single("Final Answer: $\\boxed{\\$1,250}$", kind="num") == 1250.0
+    assert run.parse_single("হিসাব শেষে উত্তরটি হল 18", kind="num") == 18.0
+    assert run.parse_single("চূড়ান্ত উত্তর হল: 48", kind="num") == 48.0
+    assert run.parse_single("মোট উপার্জন\nউত্তরঃ ২৭,০০০", kind="num") == 27000.0
     assert run.parse_single("No answer line here", kind="num") is None
 
 
@@ -199,3 +218,31 @@ def test_run_batch_filters_hallucinated_ids_and_reasks_missing(tmp_path: Path, m
     rec2 = run.run_batch({"provider": "openrouter", "model": "x"}, "bnexam", "m1", "bn", 0, batch, root=tmp_path)
     assert len(calls) == 2
     assert rec2["answers"] == rec["answers"]
+
+
+def test_run_batch_resume_preserves_permanent_400_and_single_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    batch = [
+        {"id": "80", "type": "mcq", "langs": {"en": "[id 80]\nQ80\nA) 1\nB) 2\nC) 3\nD) 4\n"}},
+        {"id": "87", "type": "mcq", "langs": {"en": "[id 87]\nQ87\nA) 1\nB) 2\nC) 3\nD) 4\n"}},
+    ]
+    calls: list[str] = []
+
+    def fake_call(cfg, prompt):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return {"text": "", "error": "<HTTPError 400: 'Bad Request'>"}
+        if "[id 80]" in prompt:
+            return {"text": "B", "usage": {"prompt_tokens": 12, "cost": 0.002}, "served_by": "DeepInfra"}
+        return {"text": "", "error": "<HTTPError 400: 'Bad Request'>"}
+
+    monkeypatch.setattr(run, "call", fake_call)
+    rec = run.run_batch({"provider": "openrouter", "model": "x"}, "belebele", "m1", "en", 10, batch, root=tmp_path)
+    assert len(calls) == 3
+    assert rec["answers"] == {"80": "B"}
+    assert rec["single"]["80"]["served_by"] == "DeepInfra"
+    assert rec["single"]["80"]["usage"]["cost"] == 0.002
+
+    # Resuming after permanent 400 batch + permanent 400 single item makes ZERO additional API calls.
+    rec2 = run.run_batch({"provider": "openrouter", "model": "x"}, "belebele", "m1", "en", 10, batch, root=tmp_path)
+    assert len(calls) == 3
+    assert rec2["answers"] == {"80": "B"}

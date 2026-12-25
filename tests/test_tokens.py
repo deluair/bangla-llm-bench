@@ -3,6 +3,8 @@
 import csv
 from pathlib import Path
 
+import pytest
+
 from bench import tokens
 
 
@@ -16,6 +18,21 @@ def test_text_strips_id_and_option_prefixes():
     }
     assert tokens.text(item, "en") == "Line 1\nLine 2\nopt1\nopt2\nopt3\nopt4"
     assert tokens.text(item, "bn") == "প্রশ্ন\nক\nখ\nগ\nঘ"
+
+
+def test_text_handles_multiline_options():
+    item = {
+        "id": "11",
+        "langs": {
+            "en": "[id 11]\nQuestion?\nA) first line\ncontinued A\nB) opt B\nC) opt C\nD) opt D\ncontinued D\n",
+        },
+    }
+    assert tokens.text(item, "en") == "Question?\nfirst line\ncontinued A\nopt B\nopt C\nopt D\ncontinued D"
+
+
+def test_count_tokens_rejects_empty_items():
+    with pytest.raises(ValueError, match="empty"):
+        tokens.count_tokens([], tokenizers=[("fake", lambda: str.split)])
 
 
 def test_count_tokens_and_csv_quoting_with_commas(tmp_path: Path):

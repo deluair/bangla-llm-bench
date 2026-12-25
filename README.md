@@ -4,24 +4,29 @@
 
 The suite evaluates 18 models across 5 frontier, 6 mid-size, and 7 laptop/small tiers on **1,135 items** across four tracks: **835 English-Bengali paired items** (MMLU, Belebele, MGSM) that identify the language penalty item by item, plus **300 native Bangla items** from Bangladeshi competitive exams (BCS, HSC, university, medical, and engineering admissions) with no English original.
 
+### Economic & Digital-Access Context
+
+Language-induced accuracy and tokenization gaps are directly consequential for digital access in Bangladesh. Official primary statistics (verified 2026-12-25) place Bangladesh at **139.95 million internet subscribers** (`124.24 million` mobile internet, `15.71 million` ISP/PSTN) and **191.95 million mobile subscribers** ([BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59)), within a population of **174.81 million** and provisional per-capita GDP of **USD 2,866** ([BBS FY2025-26 Provisional National Accounts](https://bbs.gov.bd/pages/static-pages/6922df6e933eb65569e21f3f)). Roughly **17.95 million** post-primary students ([BANBEIS *Bangladesh Education Statistics 2025*](https://banbeis.gov.bd/pages/files/annual-education-statistics-2026-6iav4j-6abb61ee54b917a30a16991c)) and **20.18 million** primary students (DPE *APSS 2024*) sit inside the national examination pipeline reflected in `bnexam`. When Bengali consumes **1.17x to 5.22x** as many tokens as semantically identical English (`1.62x–5.22x` outside Gemma 3), Bangladeshi developers, students, and public agencies face an implicit **17%–422% language surcharge** on USD-billed APIs (at `124.91 BDT/USD` interbank weighted average as of 2026-12-24, [Bangladesh Bank](https://www.bb.org.bd/en/index.php/econdata/exchangerate)) alongside a **15%–81% reduction in effective context window**.
+
 ## Key Empirical Findings
 
-All numbers below come directly from [results/scores.csv](results/scores.csv) (14 models complete on all four tracks as of 2026-09-28) and [results/tokens.csv](results/tokens.csv) (7 published tokenizers on the 285 MMLU items):
+All numbers below come directly from [results/scores.csv](results/scores.csv) (14 models complete on all four tracks as of 2026-09-28; reproducible via `uv run python bench/score.py --diagnostics`) and [results/tokens.csv](results/tokens.csv) (7 published tokenizers on the 285 MMLU items):
 
-- **Frontier models have largely closed the paired accuracy gap, while small dense models collapse.** The top three frontier models (`gemini-3-8-flash`, `claude-opus-5-5`, `gemini-3-1-pro`) score **93.8–96.1%** in Bangla with mean paired gaps of **-0.7 to -2.9 percentage points**. By contrast, 4B–8B dense models (`qwen3-8b`, `ministral-8b`, `gemma-3-4b`, `llama-3-1-8b`) drop **-13.0 to -26.8 points** on the exact same questions.
-- **Native Bangladeshi exam questions remain the hardest track for every model.** Even the top-ranked frontier models (`gemini-3-8-flash` and `gemini-3-1-pro`) top out at **92.7%** on `bnexam` versus **94.7–99.6%** on translated Bengali tracks, and small models fall to **33.7–76.3%**.
-- **Bengali carries a 1.17x to 5.22x tokenizer tax despite being 4.6% shorter in characters.** Across the 285 MMLU items, Bengali uses **96,722 characters** versus **101,342** in English, yet consumes up to **5.22x** as many tokens (`cl100k`), **5.13x** (`Llama 3.1`), and **4.49x** (`Qwen3`), directly inflating latency, context usage, and API spend.
+- **Frontier models nearly close the paired accuracy gap, while small dense models collapse.** Pooled across all 835 paired items, only `gemini-3-8-flash` (`-0.72 pp`, `14` EN-only vs `8` BN-only, exact McNemar `p = 0.286`, Holm–Bonferroni `p_holm = 0.286`) shows no statistically detectable Bengali penalty, with `claude-opus-5-5` on the margin (`-1.32 pp`, `17` vs `6`, unadjusted `p = 0.035`, `p_holm = 0.069`). All 12 remaining complete models incur statistically significant Bengali losses (`p_holm <= 0.0088`), reaching `-13.0` to `-26.8` mean track percentage points for 4B–8B dense models (`qwen3-8b`, `ministral-8b`, `gemma-3-4b`, `llama-3-1-8b`).
+- **Translated academic breadth (`MMLU bn`) and native Bangladeshi exams (`bnexam`) jointly define the ceiling.** Frontier and top mid-tier models score **86.3–92.7%** on `bnexam`, matching or slightly exceeding their translated `MMLU bn` scores (`85.3–94.7%`). Across the 14 complete models, `MMLU bn` is the single lowest Bengali track for 7 models, `bnexam` for 6, and `MGSM bn` for 1 (`llama-3-1-8b`). Smaller open-weight models drop sharply on local Bangladeshi knowledge (`ministral-8b`: `54.0%` on `bnexam` vs `64.2%` on `MMLU bn`; `llama-3-1-8b`: `33.7%`).
+- **Matched-pair discordance distinguishes true cross-lingual parity from symmetric noise.** Headline gaps alone obscure item-level instability: `qwen3-8-27b` and `gemini-3-8-flash` both record a `-0.4 pp` MGSM gap, yet `gemini-3-8-flash` disagrees across languages on **1 item** (`1` EN-only, `0` BN-only; 99.6% agreement), whereas `qwen3-8-27b` disagrees on **35 items** (`18` EN-only, `17` BN-only; 86.0% agreement, 95% CI `[-5.2, +4.4]`).
+- **Bengali carries a 1.17x to 5.22x tokenizer tax despite being 4.6% shorter in characters—and tokenizer efficiency does not guarantee reasoning quality.** Across the 285 MMLU items, Bengali uses **96,722 characters** versus **101,342** in English, yet consumes up to **5.22x** as many tokens (`cl100k`), **5.13x** (`Llama 3.1`), and **4.49x** (`Qwen3`). Still, vocabulary efficiency and capacity are distinct: `gemma-3-4b` has the lowest empirical MMLU prompt-token ratio (`1.12x`) yet drops `-20.4 pp` across paired tracks, whereas `qwen3-8b` pays `3.79x` in tokens yet outscores `ministral-8b` (`1.69x`) on Bangla accuracy (`74.3%` vs `68.4%`).
 
 <!-- LEADERBOARD -->
 ## Leaderboard
 
-Results snapshot as of 2026-09-28 (14 models complete on all four tracks). Scores are percentages; gaps are Bengali minus English in percentage points. Paired bootstrap 95% confidence intervals, re-ask counts, prompt-token ratios, and API costs are recorded in [results/scores.csv](results/scores.csv) and rendered in [results/leaderboard.md](results/leaderboard.md).
+Results snapshot as of 2026-09-28 (14 models complete on all four tracks). Scores are percentages; gaps are Bengali minus English in percentage points. Design-aware paired bootstrap 95% confidence intervals, discordant pair counts (`en_only`, `bn_only`), exact two-sided McNemar `p`-values, re-ask counts, matched-batch prompt-token ratios, and recorded API costs (batch + single re-asks) are stored in [results/scores.csv](results/scores.csv) and rendered in [results/leaderboard.md](results/leaderboard.md).
 
 **Partial runs in [results/raw/](results/raw/) (4 of 18 roster models):**
 - `claude-haiku-4-5`: complete on 3/4 tracks in [results/scores.csv](results/scores.csv) (MMLU bn `84.2%`, gap `-4.9`; Belebele bn `91.0%`, gap `-7.0`; BD exams `80.7%`); MGSM `en` 25/25, `bn` 13/25 batches.
 - `kimi-k2-6`: complete on MMLU in [results/scores.csv](results/scores.csv) (`bn 87.0%`, gap `-2.8`); partial on Belebele (`en` 33/38, `bn` 10/38), MGSM (`en` 25/25, `bn` 23/25), and BD exams (`bn` 14/20).
 - `qwen3-5-9b`: partial across all four tracks (MMLU `en` 19/19 `bn` 17/19; Belebele `en` 34/38 `bn` 12/38; MGSM `en` 22/25 `bn` 8/25; BD exams `bn` 15/20).
-- `gpt-6-astra`: hit its Codex/ChatGPT subscription usage limit mid-MMLU (`en` 10/19 completed batches, 8 quota-failed batches).
+- `gpt-6-astra`: hit its Codex/ChatGPT subscription usage limit mid-MMLU (`en` 10/19 completed batches, 8 quota-failed, 1 empty stdin batch; `bn` 1/19 legacy-format completed batch, 18 empty batches).
 
 | Rank | Model | Size | Bangla score | MMLU en | MMLU bn | gap | Belebele en | Belebele bn | gap | MGSM en | MGSM bn | gap | BD exams bn | Mean gap |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -41,6 +46,28 @@ Results snapshot as of 2026-09-28 (14 models complete on all four tracks). Score
 | 14 | llama-3-1-8b | small | **38.2** | 61.4 | 39.3 | -22.1 | 81.0 | 50.7 | -30.3 | 57.2 | 29.2 | -28.0 | 33.7 | -26.8 |
 <!-- /LEADERBOARD -->
 
+## Statistical Inference & Domain Breakdown
+
+Implemented in pure Python stdlib in [bench/stats.py](bench/stats.py) and executed by [bench/score.py](bench/score.py):
+
+- **Design-aware paired bootstrap (`gap_lo`, `gap_hi`, 5,000 resamples, `seed=0`):**
+  - **MMLU** uses **within-stratum paired bootstrap** across all 57 subjects (`5` items per stratum), reducing CI widths by 10–21% relative to i.i.d. resampling due to cross-subject heterogeneity.
+  - **Belebele** uses **passage-clustered paired bootstrap** across the 258 distinct FLORES passages (`216` single-question passages + `42` two-question pairs), yielding CI widths within ±0.3 pp of i.i.d. resampling and confirming low intra-passage error clustering.
+  - **MGSM** uses **i.i.d. paired bootstrap** over the full 250-item test set.
+- **Exact McNemar tests & multiplicity control:** For every paired track, [results/scores.csv](results/scores.csv) records discordant counts (`en_only` = $n_{10}$, `bn_only` = $n_{01}$) and exact two-sided McNemar binomial $p$-values (`mcnemar_p`), avoiding small-sample percentile bootstrap artifacts (e.g., on `mgsm`, `gemini-3-8-flash` has `en_only=1, bn_only=0` where bootstrap hits `0.0000` yet exact McNemar is `p = 1.0`). Pooled across all 835 paired items with Holm–Bonferroni family-wise adjustment across all 14 complete models (`uv run python bench/score.py --diagnostics`), only `gemini-3-8-flash` (`p_holm = 0.286`) and marginally `claude-opus-5-5` (`p = 0.035`, `p_holm = 0.069`) escape a significant penalty.
+- **Adjacent-rank statistical ties (all 1,135 Bangla items):** `#1 gemini-3-8-flash (96.1%)` beats `#2 claude-opus-5-5 (94.4%)` significantly (`31` vs `12` discordant items, `p = 0.0054`), whereas `#2 claude-opus-5-5` vs `#3 gemini-3-1-pro (93.8%)` (`p = 0.441`), `#5 glm-5-3 (89.8%)` vs `#6 claude-sonnet-5 (89.1%)` (`p = 0.480`), `#7 qwen3-8-27b (84.7%)` vs `#8 gpt-oss-120b (83.1%)` (`p = 0.168`), and `#8` vs `#9 gemma-4-26b-a4b (82.2%)` (`p = 0.488`) are statistically tied at $\alpha = 0.05$.
+
+### MMLU Four-Domain Heterogeneity by Model Tier
+
+Grouping the 57 MMLU subjects into the standard Hendrycks et al. (2021) domains shows a clean reversal across capacity tiers: frontier models suffer their smallest Bengali loss on symbolic/technical STEM (`-1.1 pp`) and largest on Humanities/Other (`-3.8` to `-4.2 pp`), whereas small dense models collapse hardest on STEM (`-15.3 pp`) and Social Sciences (`-13.9 pp`):
+
+| Domain (`n` items) | Frontier (`n=4`) EN / BN (gap) | Mid (`n=4`) EN / BN (gap) | Small (`n=6`) EN / BN (gap) |
+|---|---:|---:|---:|
+| **STEM** (`95`) | 93.9% / 92.9% (**-1.1 pp**) | 90.5% / 86.1% (**-4.5 pp**) | 75.4% / 60.2% (**-15.3 pp**) |
+| **Humanities** (`65`) | 91.5% / 87.7% (**-3.8 pp**) | 80.4% / 77.3% (**-3.1 pp**) | 70.3% / 58.7% (**-11.5 pp**) |
+| **Social Sciences** (`60`) | 97.9% / 96.2% (**-1.7 pp**) | 95.0% / 90.4% (**-4.6 pp**) | 83.6% / 69.7% (**-13.9 pp**) |
+| **Other** (`65`) | 88.5% / 84.2% (**-4.2 pp**) | 83.8% / 77.7% (**-6.2 pp**) | 65.4% / 53.8% (**-11.5 pp**) |
+
 ## Architecture & Evaluation Pipeline
 
 Every stage is file-backed, deterministic, and resumable. Source question text is fetched directly from upstream publishers into gitignored `data/raw/` and `data/items/`; only the frozen sample IDs ([data/ids/](data/ids/)) and raw model traces ([results/raw/](results/raw/), 3,062 JSON batch files) are committed.
@@ -53,7 +80,7 @@ flowchart LR
     MODELS["models.toml (18 models: CLI + API)"] --> RUN["bench/run.py (batch + single re-ask)"]
     ITEMS --> RUN
     RUN --> RAW["results/raw/task/model/*.json"]
-    RAW --> SCORE["bench/score.py (paired bootstrap, 5000 resamples)"]
+    RAW --> SCORE["bench/score.py + bench/stats.py (design-aware CI & McNemar)"]
     ITEMS --> SCORE
     SCORE --> CSV["results/scores.csv"]
     SCORE --> LB["results/leaderboard.md"]
@@ -66,16 +93,16 @@ flowchart LR
 | Track | What it measures | Items | Batch size | Bengali source | Pairing |
 |---|---|---:|---:|---|---|
 | **MMLU** | Broad academic & professional knowledge (57 subjects) | 285 (5 per subject) | 15 | [OpenAI MMMLU](https://huggingface.co/datasets/openai/MMMLU) `BN_BD` human translation | Row-aligned to [English MMLU](https://openaipublic.blob.core.windows.net/simple-evals/mmlu.csv); answers and subjects agree on all 14,042 rows |
-| **Belebele** | Passage reading comprehension | 300 of 900 | 8 | [Belebele](https://huggingface.co/datasets/facebook/belebele) `ben_Beng` | Joined to `eng_Latn` on `(link, question_number)`; answer keys agree on all 900 pairs |
+| **Belebele** | Passage reading comprehension | 300 of 900 (258 passages) | 8 | [Belebele](https://huggingface.co/datasets/facebook/belebele) `ben_Beng` | Joined to `eng_Latn` on `(link, question_number)`; answer keys agree on all 900 pairs |
 | **MGSM** | Grade-school math word problems (numeric) | 250 (full test set) | 10 | [MGSM](https://huggingface.co/datasets/juletxara/mgsm) `bn` human translation of GSM8K | Row-aligned to `en`; numeric answers agree on all 250 rows |
 | **BD exams** | Native Bangla knowledge (BCS, job exams, HSC, university/medical/engineering admission) | 300 of 14,750 | 15 | [hishab/bangla-mmlu](https://huggingface.co/datasets/hishab/bangla-mmlu) test split ([TituLLMs, arXiv:2502.11187](https://arxiv.org/abs/2502.11187)) | Native Bengali only (no English pair) |
 
 - **Frozen sampling:** Drawn once with `SEED = 20261006` in [bench/prepare.py](bench/prepare.py); canonical IDs are locked in [data/ids/](data/ids/) so every model answers identical items.
-- **Metrics:** **Bangla score** is the unweighted mean of Bengali accuracy across all four tracks. **Gap** is `bn - en` on matched items in percentage points, with 95% confidence intervals computed via paired item-level bootstrap (`5,000` resamples, `seed=0`) in [bench/score.py](bench/score.py).
+- **Headline metrics:** **Bangla score** is the unweighted mean of Bengali accuracy across all four tracks (`1/4` each). **Mean gap** is the unweighted mean of `bn - en` across the three paired tracks in percentage points.
 
 ## Token Premium
 
-Measured directly by [bench/tokens.py](bench/tokens.py) on question plus four options (stripping `[id N]` and `A) `..`D) ` prompt scaffolding) across all 285 MMLU items. Full output is saved in [results/tokens.csv](results/tokens.csv):
+Measured directly by [bench/tokens.py](bench/tokens.py) on question plus four options (stripping `[id N]` and `A) `..`D) ` prompt scaffolding, including multi-line options) across all 285 MMLU items. Full output is saved in [results/tokens.csv](results/tokens.csv):
 
 | Tokenizer | English tokens | Bengali tokens | Bengali / English |
 |---|---:|---:|---:|
@@ -87,14 +114,14 @@ Measured directly by [bench/tokens.py](bench/tokens.py) on question plus four op
 | Llama 3.1 | 22,469 | 115,158 | 5.13 |
 | OpenAI cl100k (GPT-4, GPT-3.5) | 22,199 | 115,861 | 5.22 |
 
-The Bengali MMLU corpus contains **96,722 characters** versus **101,342** in English (4.6% shorter), confirming that the 1.17x–5.22x premium is purely a tokenizer vocabulary artifact rather than textual verbosity. Empirical API prompt-token ratios (`bn_en_prompt_tokens` in [results/scores.csv](results/scores.csv)) closely track these offline counts (e.g., `1.12x` for Gemma 3 4B vs `4.35x` for Llama 3.1 8B on MMLU, slightly dampened by shared English batch instructions).
+Empirical API prompt-token ratios (`bn_en_prompt_tokens` in [results/scores.csv](results/scores.csv)) are computed strictly over **matched batch indices** where both `en` and `bn` recorded positive OpenAI-compatible `prompt_tokens`. They closely track these offline counts (e.g., `1.12x` for Gemma 3 4B vs `4.35x` for Llama 3.1 8B on MMLU, slightly dampened by shared English batch instructions). Agentic CLI routes (`claude`, `agy`, `codex`) are intentionally omitted from `bn_en_prompt_tokens` because their `input_tokens` include large CLI system prompts and caches rather than pure question prompts.
 
-## Protocol
+## Protocol & Accounting Hygiene
 
 - **Uniform prompt format:** Questions are sent in fixed batches (`15` for MMLU/BD exams, `8` for Belebele, `10` for MGSM) with English instructions in both languages so only question content varies (matching OpenAI `simple-evals` MMMLU). Replies must end with a JSON line `{"answers": {"<id>": "<letter or number>"}}`.
-- **Format-resilient scoring with single-item recovery:** `parse_answers` in [bench/run.py](bench/run.py) reads pairs after the final `"answers"` block and filters strictly to valid batch IDs. Any omitted or mistyped-ID question is automatically re-asked alone (`Reply with only the letter` or `ANSWER: <number>`) and stored under `"single"` in the raw JSON. Bengali digits (`০-৯`), commas, and currency prefixes (`$`, `৳`) are normalized in numeric answers.
-- **Routing and defaults:** Defined in [models.toml](models.toml). Frontier Claude, GPT, and Gemini models execute via vendor CLIs (`claude`, `codex`, `agy`) using subscription logins (with vendor API keys stripped from the subprocess environment). Open-weight and API models call OpenAI-compatible endpoints (`deepseek`, `zai`, `moonshot`, `groq`, `openrouter`), recording OpenRouter's serving provider per batch.
-- **Full audit trail:** Every raw completion, single re-ask, error, token count, and cost figure is preserved under [results/raw/](results/raw/).
+- **Format-resilient scoring with single-item recovery:** `parse_answers` in [bench/run.py](bench/run.py) reads pairs after the final `"answers"` block and filters strictly to valid batch IDs. Any omitted or mistyped-ID question is automatically re-asked alone (`Reply with only the letter` or `ANSWER: <number>`) and stored under `"single"` in the raw JSON. Permanent HTTP `4xx` batches and items are preserved across resumes without re-billing already-completed single re-asks. Bengali digits (`০-৯`), commas, negative currency prefixes (`-$`, `-৳`, `৳-`), LaTeX `\boxed{...}`, and Bengali answer markers (`উত্তরঃ`, `উত্তরটি হল`) are normalized in numeric parsing.
+- **Honest cost accounting:** `api_cost_usd` in [results/scores.csv](results/scores.csv) sums **both batch calls and single re-asks** for routes that report billing metadata (`openrouter` actual spend; `claude` CLI list-price API equivalent on subscription login) and stays blank (`""`) rather than reporting `0.0000` for routes whose responses omit cost fields (`agy`, `deepseek`, `zai`, `moonshot`, `groq`).
+- **Routing and full audit trail:** Defined in [models.toml](models.toml). Frontier Claude, GPT, and Gemini models execute via vendor CLIs (`claude`, `codex`, `agy`) using subscription logins (with vendor API keys stripped from the subprocess environment). Every raw completion, single re-ask, error, token count, and cost figure is preserved under [results/raw/](results/raw/).
 
 ## Repository Layout
 
@@ -102,19 +129,20 @@ The Bengali MMLU corpus contains **96,722 characters** versus **101,342** in Eng
 bench/
   prepare.py   # Atomically downloads upstream datasets and builds data/items/*.jsonl
   run.py       # Batch + single re-ask evaluation runner across CLI and API providers
-  score.py     # Computes accuracies, paired bootstrap 95% CIs, scores.csv, leaderboard.md
+  score.py     # Computes accuracies, design-aware CIs, McNemar tests, scores.csv, leaderboard.md
+  stats.py     # Pure-stdlib exact McNemar, Holm-Bonferroni, Wilson, stratified & cluster bootstrap
   tokens.py    # Offline tokenizer premium measurement across 7 tokenizers
 data/ids/      # Committed canonical item IDs (mmlu, belebele, mgsm, bnexam)
 results/
   raw/         # Immutable per-batch JSON records (3,062 files)
-  scores.csv   # Full per-track metrics, 95% CIs, re-ask counts, token ratios, costs
+  scores.csv   # Full per-track metrics, design-aware 95% CIs, en_only/bn_only, mcnemar_p, tokens, costs
   leaderboard.md
   tokens.csv   # RFC-4180 CSV of tokenizer counts across the 285 MMLU items
-tests/         # Offline pytest suite covering prepare, run, score, tokens, and artifacts
+tests/         # 45 offline pytest tests (prepare, run, score, stats, tokens, artifact invariants)
 scripts/
   verify.sh    # Local verification gate (bash syntax, ruff, pytest, leak scan, link check)
 models.toml    # 18-model roster (routes, model IDs, effort levels, size tiers)
-run_all.sh     # Portable bash driver to execute all tracks across models and rescore
+run_all.sh     # Portable bash driver to validate keys, run all tracks, and rescore
 ```
 
 ## Quickstart & Reproducibility
@@ -125,14 +153,14 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 # 1. Install runtime + dev dependencies (pandas, pyarrow, tiktoken, tokenizers, pytest, ruff)
 uv sync
 
-# 2. Run the offline verification gate (lint, unit + artifact tests, leak & link checks)
+# 2. Run the offline verification gate (bash syntax, ruff, 45 pytest tests, leak & link checks)
 bash scripts/verify.sh
 
 # 3. Download upstream datasets and rebuild gitignored data/items/*.jsonl using frozen IDs
 uv run python bench/prepare.py
 
-# 4. Recompute results/scores.csv and results/leaderboard.md from existing results/raw/
-uv run python bench/score.py
+# 4. Recompute results/scores.csv, results/leaderboard.md, and full statistical diagnostics
+uv run python bench/score.py --diagnostics
 
 # 5. Recompute tokenizer ratios (results/tokens.csv)
 uv run python bench/tokens.py
@@ -154,8 +182,9 @@ uv run python bench/run.py mmlu gemma-3-4b --limit 2
 ## Caveats & Limitations
 
 - **Translation noise:** Even human-translated datasets contain artifacts. MMLU item 10 renders the group-theory coset `|Ha|` as `|হা|` in Bengali. Paired scores measure the penalty Bengali users actually experience on translated benchmarks, which includes a small share of translation noise.
-- **Content-filter refusals count as wrong:** Permanent `HTTP 400` rejections terminate retries and score `0`. Z.ai's content filter rejects Belebele item 87 for `glm-5-3` in both `en` and `bn` (`HTTPError 400`), costing 1 item on each side of the pair.
-- **Sampling uncertainty:** At `n = 250–300` items per track, single-track accuracy carries a standard error of roughly 2–3 percentage points. Compare the 95% confidence intervals in [results/scores.csv](results/scores.csv) before over-interpreting close ranks.
+- **Parser sensitivity on historical raw traces:** Historical JSON records in [results/raw/](results/raw/) are immutable. During the original 2026-09-28 run, `parse_single()` matched only the English `ANSWER:` marker. Re-evaluating all 30 unanswered items across completed runs with the hardened extractor (`\boxed{...}` and Bengali `উত্তর` markers, verifiable via `bench/score.py --diagnostics`) recovers 4 correct Bengali MGSM solutions for `llama-3-1-8b` (`29.2% -> 30.8%`, `+1.6 pp`; MGSM gap `-28.0 -> -26.4 pp`), while leaving all 13 other complete models unchanged (`+0.0 pp`) and altering zero leaderboard ranks.
+- **Content-filter refusals count as wrong:** Permanent `HTTP 400` rejections terminate retries and score `0`. Z.ai's content filter rejects Belebele item 87 (a Panama Papers passage) for `glm-5-3` in both `en` and `bn` (`HTTPError 400`), costing 1 item on each side of the pair.
+- **Sampling uncertainty:** At `n = 250–300` items per track, single-track accuracy carries a standard error of roughly 2–3 percentage points. Consult both the design-aware 95% confidence intervals and exact McNemar `p`-values in [results/scores.csv](results/scores.csv) before over-interpreting close ranks.
 - **Asymmetric pretraining contamination:** Public English MMLU, GSM8K, and FLORES text is more likely to appear in pretraining corpora than its Bengali translations, which can widen the paired gap. The native `bnexam` track has no English original and avoids this asymmetry.
 - **Scope:** Current tracks cover closed-form knowledge, reading comprehension, and math reasoning. Open-ended Bengali generation, translation quality, and safety are not yet evaluated.
 

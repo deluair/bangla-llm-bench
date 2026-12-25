@@ -1,20 +1,71 @@
-"""Score every model on every track; write results/scores.csv and results/leaderboard.md."""
+"""Score every model on every track; write results/scores.csv and results/leaderboard.md.
 
+usage: uv run python bench/score.py [--diagnostics]
+"""
+
+import argparse
 import csv
 import json
 import math
-import random
+import sys
 import tomllib
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bench import run  # noqa: E402
+from bench.stats import (  # noqa: E402
+    bootstrap_ci,
+    cluster_bootstrap_ci,
+    holm_bonferroni,
+    mcnemar_exact_p,
+    paired_contingency,
+    stratified_bootstrap_ci,
+)
+
 TRACKS = {"mmlu": "MMLU", "belebele": "Belebele", "mgsm": "MGSM", "bnexam": "BD exams"}
 PAIRED = ["mmlu", "belebele", "mgsm"]
 BATCH = {"mmlu": 15, "bnexam": 15, "belebele": 8, "mgsm": 10}
 SCORE_COLS = [
     "task", "model", "size", "route", "n", "en", "bn", "gap", "gap_lo", "gap_hi",
-    "re_asked", "unanswered", "bn_en_prompt_tokens", "api_cost_usd",
+    "en_only", "bn_only", "mcnemar_p", "re_asked", "unanswered",
+    "bn_en_prompt_tokens", "api_cost_usd",
 ]
+
+# Standard Hendrycks et al. (2021) MMLU four-domain taxonomy across all 57 subjects.
+MMLU_DOMAINS: dict[str, str] = {
+    "abstract_algebra": "STEM", "anatomy": "STEM", "astronomy": "STEM",
+    "college_biology": "STEM", "college_chemistry": "STEM", "college_computer_science": "STEM",
+    "college_mathematics": "STEM", "college_physics": "STEM", "computer_security": "STEM",
+    "conceptual_physics": "STEM", "electrical_engineering": "STEM", "elementary_mathematics": "STEM",
+    "high_school_biology": "STEM", "high_school_chemistry": "STEM", "high_school_computer_science": "STEM",
+    "high_school_mathematics": "STEM", "high_school_physics": "STEM", "high_school_statistics": "STEM",
+    "machine_learning": "STEM",
+    "formal_logic": "Humanities", "high_school_european_history": "Humanities",
+    "high_school_us_history": "Humanities", "high_school_world_history": "Humanities",
+    "international_law": "Humanities", "jurisprudence": "Humanities", "logical_fallacies": "Humanities",
+    "moral_disputes": "Humanities", "moral_scenarios": "Humanities", "philosophy": "Humanities",
+    "prehistory": "Humanities", "professional_law": "Humanities", "world_religions": "Humanities",
+    "econometrics": "Social Sciences", "high_school_geography": "Social Sciences",
+    "high_school_government_and_politics": "Social Sciences", "high_school_macroeconomics": "Social Sciences",
+    "high_school_microeconomics": "Social Sciences", "high_school_psychology": "Social Sciences",
+    "human_sexuality": "Social Sciences", "professional_psychology": "Social Sciences",
+    "public_relations": "Social Sciences", "security_studies": "Social Sciences",
+    "sociology": "Social Sciences", "us_foreign_policy": "Social Sciences",
+    "business_ethics": "Other", "clinical_knowledge": "Other", "college_medicine": "Other",
+    "global_facts": "Other", "human_aging": "Other", "management": "Other",
+    "marketing": "Other", "medical_genetics": "Other", "miscellaneous": "Other",
+    "nutrition": "Other", "professional_accounting": "Other", "professional_medicine": "Other",
+    "virology": "Other",
+}
+
+
+def bootstrap(diffs: list[int | float], reps: int = 5000, seed: int = 0) -> tuple[float, float]:
+    """Backward-compatible alias for i.i.d. paired percentile bootstrap 95% CI."""
+    return bootstrap_ci(diffs, reps=reps, seed=seed)
 
 
 def load_roster(root: Path = ROOT) -> dict[str, dict]:
@@ -61,35 +112,91 @@ def finished(r: dict) -> bool:
     return True
 
 
+def _record_cost(rec: dict) -> float | None:
+    """Sum recorded batch and single re-ask costs; return None if the provider reports no cost fields."""
+    total = 0.0
+    reported = False
+    u = rec.get("usage") or {}
+    if "cost" in u and u["cost"] is not None:
+        total += float(u["cost"])
+        reported = True
+    elif rec.get("cost_usd") is not None:
+        total += float(rec["cost_usd"])
+        reported = True
+    for entry in (rec.get("single") or {}).values():
+        su = entry.get("usage") or {}
+        if "cost" in su and su["cost"] is not None:
+            total += float(su["cost"])
+            reported = True
+        elif entry.get("cost_usd") is not None:
+            total += float(entry["cost_usd"])
+            reported = True
+    return total if reported else None
+
+
 def load_run(task: str, key: str, root: Path = ROOT):
-    """Aggregate raw batch records for one (task, model) pair."""
+    """Aggregate raw batch records for one (task, model) pair.
+
+    Prompt tokens are paired strictly by batch index where both languages recorded positive
+    OpenAI-compatible `prompt_tokens` (agentic CLI routes report `input_tokens` dominated by
+    CLI system prompts/caches and are intentionally excluded from `bn_en_prompt_tokens`).
+    API costs include both batch calls and single re-asks, returning None when unreported.
+    """
     got: dict[str, dict] = {}
-    ptok: dict[str, int] = {}
-    cost = 0.0
+    ptok_by_batch: dict[int | str, dict[str, int]] = {}
+    cost_total = 0.0
+    cost_reported = False
     single = 0
     done: dict[str, int] = {}
     for f in sorted((root / "results/raw" / task / key).glob("*.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
+        lang = r["lang"]
         if finished(r):
-            done[r["lang"]] = done.get(r["lang"], 0) + 1
-        got.setdefault(r["lang"], {}).update(r.get("answers") or {})
+            done[lang] = done.get(lang, 0) + 1
+        got.setdefault(lang, {}).update(r.get("answers") or {})
         single += sum(
             1 for k, v in r.get("single", {}).items()
             if v.get("answer") is not None and k not in r.get("answers_batch", {})
         )
         u = r.get("usage") or {}
-        ptok[r["lang"]] = ptok.get(r["lang"], 0) + (u.get("prompt_tokens") or 0)
-        cost += u.get("cost") or r.get("cost_usd") or 0
-    return got, ptok, cost, single, done
+        pt = u.get("prompt_tokens") or 0
+        batch_id = r.get("batch", f.stem.rsplit("_", 1)[-1])
+        if pt > 0:
+            ptok_by_batch.setdefault(batch_id, {})[lang] = pt
+        rec_cost = _record_cost(r)
+        if rec_cost is not None:
+            cost_total += rec_cost
+            cost_reported = True
+    matched_en = sum(b["en"] for b in ptok_by_batch.values() if b.get("en", 0) > 0 and b.get("bn", 0) > 0)
+    matched_bn = sum(b["bn"] for b in ptok_by_batch.values() if b.get("en", 0) > 0 and b.get("bn", 0) > 0)
+    ptok = {"en": matched_en, "bn": matched_bn} if matched_en > 0 else {}
+    return got, ptok, (cost_total if cost_reported else None), single, done
 
 
-def bootstrap(diffs: list[int | float], reps: int = 5000, seed: int = 0) -> tuple[float, float]:
-    if not diffs:
+def design_gap_ci(items: dict[str, dict], ok_en: dict[str, int], ok_bn: dict[str, int]) -> tuple[float, float]:
+    """Compute design-aware paired 95% bootstrap CI for (bn - en).
+
+    - Stratified within `meta.subject` when items are stratified across multiple subjects (MMLU).
+    - Cluster-resampled by passage `link` when multiple items share a passage (Belebele).
+    - i.i.d. paired bootstrap otherwise (MGSM).
+    """
+    item_ids = list(items)
+    if not item_ids:
         return 0.0, 0.0
-    rng = random.Random(seed)
-    n = len(diffs)
-    means = sorted(sum(rng.choice(diffs) for _ in range(n)) / n for _ in range(reps))
-    return means[int(0.025 * reps)], means[int(0.975 * reps)]
+    if all(isinstance(it.get("meta"), dict) and it["meta"].get("subject") for it in items.values()):
+        by_subject: dict[str, list[int]] = defaultdict(list)
+        for i in item_ids:
+            by_subject[items[i]["meta"]["subject"]].append(ok_bn[i] - ok_en[i])
+        if len(by_subject) > 1:
+            return stratified_bootstrap_ci([by_subject[s] for s in sorted(by_subject)])
+    if all(isinstance(it.get("source_key"), str) and ":" in it["source_key"] for it in items.values()):
+        by_passage: dict[str, list[int]] = defaultdict(list)
+        for i in item_ids:
+            passage = items[i]["source_key"].split(":", 1)[1]
+            by_passage[passage].append(ok_bn[i] - ok_en[i])
+        if len(by_passage) < len(items):
+            return cluster_bootstrap_ci([by_passage[p] for p in sorted(by_passage)])
+    return bootstrap_ci([ok_bn[i] - ok_en[i] for i in item_ids])
 
 
 def pct(x: float) -> str:
@@ -118,7 +225,7 @@ def score_all(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> tuple[list[
                 continue
             ok = {lang: {i: correct(it, got.get(lang, {}).get(i)) for i, it in items.items()} for lang in langs}
             unanswered = sum(1 for lang in langs for i in items if got.get(lang, {}).get(i) is None)
-            row = {
+            row: dict = {
                 "task": task,
                 "model": key,
                 "size": cfg["size"],
@@ -127,12 +234,19 @@ def score_all(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> tuple[list[
                 "bn": sum(ok["bn"].values()) / n,
                 "re_asked": single,
                 "unanswered": unanswered,
-                "api_cost_usd": round(cost, 4),
+                "api_cost_usd": round(cost, 4) if cost is not None else None,
             }
             if "en" in ok:
                 row["en"] = sum(ok["en"].values()) / n
                 row["gap"] = row["bn"] - row["en"]
-                row["gap_lo"], row["gap_hi"] = bootstrap([ok["bn"][i] - ok["en"][i] for i in items])
+                row["gap_lo"], row["gap_hi"] = design_gap_ci(items, ok["en"], ok["bn"])
+                _, n10, n01, _ = paired_contingency(
+                    [ok["en"][i] for i in items],
+                    [ok["bn"][i] for i in items],
+                )
+                row["en_only"] = n10
+                row["bn_only"] = n01
+                row["mcnemar_p"] = mcnemar_exact_p(n10, n01)
                 if ptok.get("en"):
                     row["bn_en_prompt_tokens"] = ptok["bn"] / ptok["en"]
             rows.append(row)
@@ -153,7 +267,14 @@ def format_leaderboard(
         + " | BD exams bn | Mean gap |",
         "|" + "---|" * (4 + 3 * len(paired) + 2),
     ]
-    order = sorted(complete, key=lambda m: -sum(complete[m][t]["bn"] for t in tracks))
+    order = sorted(
+        complete,
+        key=lambda m: (
+            -sum(complete[m][t]["bn"] for t in tracks),
+            -sum(complete[m][t]["gap"] for t in paired),
+            m,
+        ),
+    )
     for rank, m in enumerate(order, 1):
         t = complete[m]
         score = sum(t[k]["bn"] for k in tracks) / len(tracks)
@@ -167,6 +288,16 @@ def format_leaderboard(
     return "\n".join(lines) + "\n", len(complete), len(by) - len(complete)
 
 
+def _format_cell(col: str, val) -> str:
+    if val is None:
+        return ""
+    if col == "mcnemar_p":
+        return f"{val:.6g}"
+    if isinstance(val, float):
+        return f"{val:.4f}"
+    return str(val)
+
+
 def write_outputs(rows: list[dict], root: Path = ROOT) -> tuple[str, int, int]:
     results_dir = root / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -174,24 +305,147 @@ def write_outputs(rows: list[dict], root: Path = ROOT) -> tuple[str, int, int]:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(SCORE_COLS)
         for r in rows:
-            writer.writerow(
-                [
-                    "" if r.get(c) is None else (f"{r[c]:.4f}" if isinstance(r[c], float) else str(r[c]))
-                    for c in SCORE_COLS
-                ]
-            )
+            writer.writerow([_format_cell(c, r.get(c)) for c in SCORE_COLS])
     table, n_complete, n_partial = format_leaderboard(rows)
     (results_dir / "leaderboard.md").write_text(table, encoding="utf-8")
     return table, n_complete, n_partial
 
 
+def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> str:
+    """Compute reproducible econometric diagnostics across all complete models."""
+    roster = load_roster(root)
+    items_by_task = {t: load_items(t, root=root) for t in tracks}
+    ok_all: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
+    for m in roster:
+        per_task: dict[str, dict[str, dict[str, int]]] = {}
+        complete = True
+        for t, items in items_by_task.items():
+            need = -(-len(items) // BATCH[t])
+            if not (root / "results/raw" / t / m).exists():
+                complete = False
+                break
+            got, _, _, _, done = load_run(t, m, root=root)
+            langs = sorted(next(iter(items.values()))["langs"])
+            if any(done.get(lang, 0) < need for lang in langs):
+                complete = False
+                break
+            per_task[t] = {
+                lang: {i: correct(it, got.get(lang, {}).get(i)) for i, it in items.items()}
+                for lang in langs
+            }
+        if complete:
+            ok_all[m] = per_task
+
+    order = sorted(
+        ok_all,
+        key=lambda m: (
+            -sum(sum(ok_all[m][t]["bn"].values()) / len(items_by_task[t]) for t in tracks),
+            m,
+        ),
+    )
+    lines: list[str] = ["### Pooled 835-Item Paired Inference (Exact McNemar + Holm-Bonferroni)"]
+    pooled = []
+    n_paired = sum(len(items_by_task[t]) for t in PAIRED)
+    for m in order:
+        n10 = n01 = 0
+        for t in PAIRED:
+            _, t10, t01, _ = paired_contingency(
+                [ok_all[m][t]["en"][i] for i in items_by_task[t]],
+                [ok_all[m][t]["bn"][i] for i in items_by_task[t]],
+            )
+            n10 += t10
+            n01 += t01
+        p = mcnemar_exact_p(n10, n01)
+        pooled.append((m, roster[m]["size"], (n01 - n10) / n_paired, n10, n01, p))
+    p_holm = holm_bonferroni([row[5] for row in pooled])
+    for (m, sz, gap, n10, n01, p), ph in zip(pooled, p_holm, strict=True):
+        lines.append(
+            f"  {m:20s} ({sz:8s}): gap={100 * gap:+6.2f}pp  en_only={n10:3d}  bn_only={n01:2d}  "
+            f"p={p:.4g}  p_holm={ph:.4g}"
+        )
+
+    lines.append("\n### Adjacent-Rank Pairwise Significance (All 1,135 Bangla Items)")
+    for a, b in zip(order, order[1:], strict=False):
+        sa = sum(sum(ok_all[a][t]["bn"].values()) / len(items_by_task[t]) for t in tracks) / len(tracks)
+        sb = sum(sum(ok_all[b][t]["bn"].values()) / len(items_by_task[t]) for t in tracks) / len(tracks)
+        a_only = b_only = 0
+        for t, items in items_by_task.items():
+            for i in items:
+                va, vb = ok_all[a][t]["bn"][i], ok_all[b][t]["bn"][i]
+                if va == 1 and vb == 0:
+                    a_only += 1
+                elif va == 0 and vb == 1:
+                    b_only += 1
+        p = mcnemar_exact_p(a_only, b_only)
+        lines.append(
+            f"  {a:18s} ({100 * sa:5.1f}%) vs {b:18s} ({100 * sb:5.1f}%): "
+            f"diff={100 * (sa - sb):+5.2f}pp  a_only={a_only:3d}  b_only={b_only:3d}  p={p:.4g}"
+        )
+
+    mmlu_items = items_by_task.get("mmlu", {})
+    has_mmlu_domains = bool(mmlu_items) and all(
+        isinstance(it.get("meta"), dict) and it["meta"].get("subject") in MMLU_DOMAINS
+        for it in mmlu_items.values()
+    )
+    if has_mmlu_domains:
+        lines.append("\n### MMLU Four-Domain Paired Accuracy by Model Tier")
+        for tier in ("frontier", "mid", "small"):
+            ms = [m for m in order if roster[m]["size"] == tier]
+            if not ms:
+                continue
+            lines.append(f"  Tier {tier} (n={len(ms)} models):")
+            for dom in ("STEM", "Humanities", "Social Sciences", "Other"):
+                dom_ids = [i for i, it in mmlu_items.items() if MMLU_DOMAINS[it["meta"]["subject"]] == dom]
+                en_acc = sum(sum(ok_all[m]["mmlu"]["en"][i] for i in dom_ids) / len(dom_ids) for m in ms) / len(ms)
+                bn_acc = sum(sum(ok_all[m]["mmlu"]["bn"][i] for i in dom_ids) / len(dom_ids) for m in ms) / len(ms)
+                lines.append(
+                    f"    {dom:16s} (n={len(dom_ids):2d}): en={100 * en_acc:5.1f}%  bn={100 * bn_acc:5.1f}%  "
+                    f"gap={100 * (bn_acc - en_acc):+5.1f}pp"
+                )
+
+    lines.append("\n### Parser-Sensitivity Check (Hardened Single Extractor on Stored Unanswered Items)")
+    recovered: list[str] = []
+    for t, items in items_by_task.items():
+        kind = next(iter(items.values()))["type"]
+        for m in order:
+            gained_correct: dict[str, int] = defaultdict(int)
+            gained_parsed: dict[str, int] = defaultdict(int)
+            for f in sorted((root / "results/raw" / t / m).glob("*.json")):
+                rec = json.loads(f.read_text(encoding="utf-8"))
+                ab = rec.get("answers_batch") or {}
+                for k, entry in (rec.get("single") or {}).items():
+                    if k in ab or entry.get("answer") is not None or k not in items:
+                        continue
+                    reparsed = run.parse_single(entry.get("text"), kind=kind)
+                    if reparsed is not None:
+                        gained_parsed[rec["lang"]] += 1
+                        if correct(items[k], reparsed):
+                            gained_correct[rec["lang"]] += 1
+            for lang in sorted(gained_parsed):
+                recovered.append(
+                    f"  {t:8s} {m:18s} {lang}: +{gained_parsed[lang]} parsed, "
+                    f"+{gained_correct[lang]} correct (+{100 * gained_correct[lang] / len(items):.1f}pp)"
+                )
+    lines.extend(recovered if recovered else ["  None (0 changes)."])
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="also print pooled McNemar/Holm-Bonferroni, pairwise rank, MMLU domain, and parser diagnostics",
+    )
+    args = ap.parse_args()
     rows, incomplete = score_all()
     for msg in incomplete:
         print(msg)
     table, n_complete, n_partial = write_outputs(rows)
     print(table.rstrip("\n"))
     print(f"\n{n_complete} models complete on all tracks; {n_partial} partial")
+    if args.diagnostics:
+        print("\n" + format_diagnostics().rstrip("\n"))
 
 
 if __name__ == "__main__":

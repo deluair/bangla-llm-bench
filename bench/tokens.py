@@ -6,6 +6,7 @@ Writes results/tokens.csv.
 
 import csv
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,12 +14,33 @@ import tiktoken
 from tokenizers import Tokenizer
 
 ROOT = Path(__file__).resolve().parent.parent
+OPTION_HEADER_RE = re.compile(r"^([ABCD])\) (.*)$")
 
 
 def text(it: dict, lang: str) -> str:
-    """Strip the '[id N]' header and 'A) '..'D) ' prefixes so only question and option text are counted."""
+    """Strip the '[id N]' header and 'A) '..'D) ' prefixes so only question and option text are counted.
+
+    Matches the four trailing option headers ('A) '..'D) ') explicitly so multi-line options
+    are handled cleanly without slicing option continuation lines.
+    """
     lines = it["langs"][lang].rstrip("\n").split("\n")[1:]
-    return "\n".join(["\n".join(lines[:-4])] + [o[3:] for o in lines[-4:]])
+    expected = ["D", "C", "B", "A"]
+    opt_indices: dict[str, int] = {}
+    search_idx = len(lines) - 1
+    for letter in expected:
+        while search_idx >= 0:
+            m = OPTION_HEADER_RE.match(lines[search_idx])
+            if m and m.group(1) == letter:
+                opt_indices[letter] = search_idx
+                search_idx -= 1
+                break
+            search_idx -= 1
+    if len(opt_indices) != 4:
+        return "\n".join(["\n".join(lines[:-4])] + [o[3:] for o in lines[-4:]])
+    out = list(lines)
+    for idx in opt_indices.values():
+        out[idx] = out[idx][3:]
+    return "\n".join(out)
 
 
 # (label, loader). HF repos are the vendors' own where ungated, else an exact public mirror.
@@ -43,10 +65,14 @@ def _token_len(encoded) -> int:
 
 
 def count_tokens(items: list[dict], tokenizers=TOKENIZERS) -> list[tuple[str, int, int, str]]:
+    if not items:
+        raise ValueError("Cannot compute token ratios on an empty item list.")
     rows: list[tuple[str, int, int, str]] = []
     for label, load in tokenizers:
         enc = load()
         n = {lang: sum(_token_len(enc(text(it, lang))) for it in items) for lang in ("en", "bn")}
+        if n["en"] <= 0:
+            raise ValueError(f"Zero English token count for tokenizer {label!r}")
         ratio = n["bn"] / n["en"]
         rows.append((label, n["en"], n["bn"], f"{ratio:.2f}"))
         print(f"{label:34s} en {n['en']:7d}  bn {n['bn']:7d}  ratio {ratio:.2f}")
