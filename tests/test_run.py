@@ -246,3 +246,79 @@ def test_run_batch_resume_preserves_permanent_400_and_single_metadata(tmp_path: 
     rec2 = run.run_batch({"provider": "openrouter", "model": "x"}, "belebele", "m1", "en", 10, batch, root=tmp_path)
     assert len(calls) == 3
     assert rec2["answers"] == {"80": "B"}
+
+
+def test_run_batch_resume_skips_completed_empty_text_and_single_recovered_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    batch = [
+        {"id": "1", "type": "mcq", "langs": {"bn": "[id 1]\nQ1\nA) 1\nB) 2\nC) 3\nD) 4\n"}},
+        {"id": "2", "type": "mcq", "langs": {"bn": "[id 2]\nQ2\nA) 1\nB) 2\nC) 3\nD) 4\n"}},
+    ]
+    calls: list[str] = []
+
+    def fake_call(cfg, prompt):
+        calls.append(prompt)
+        return {"text": '{"answers": {"1": "A", "2": "B"}}', "usage": {"prompt_tokens": 20}}
+
+    monkeypatch.setattr(run, "call", fake_call)
+    raw_dir = tmp_path / "results/raw/bnexam/m1"
+    raw_dir.mkdir(parents=True)
+
+    # Case 1: reasoning-exhausted batch returned text="" with error=None and already resolved via single.
+    (raw_dir / "bn_00.json").write_text(
+        json.dumps(
+            {
+                "task": "bnexam",
+                "model": "m1",
+                "lang": "bn",
+                "batch": 0,
+                "ids": ["1", "2"],
+                "text": "",
+                "answers_batch": {},
+                "single": {
+                    "1": {"text": "A", "error": None, "answer": "A"},
+                    "2": {"text": "C", "error": None, "answer": "C"},
+                },
+                "answers": {"1": "A", "2": "C"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rec0 = run.run_batch({"provider": "moonshot", "model": "kimi"}, "bnexam", "m1", "bn", 0, batch, root=tmp_path)
+    assert calls == []
+    assert rec0["answers"] == {"1": "A", "2": "C"}
+
+    # Case 2: transient batch HTTPError 429 whose items were already 100% answered via single.
+    (raw_dir / "bn_01.json").write_text(
+        json.dumps(
+            {
+                "task": "bnexam",
+                "model": "m1",
+                "lang": "bn",
+                "batch": 1,
+                "ids": ["1", "2"],
+                "text": "",
+                "error": "<HTTPError 429: 'Too Many Requests'>",
+                "answers_batch": {},
+                "single": {
+                    "1": {"text": "B", "error": None, "answer": "B"},
+                    "2": {"text": "D", "error": None, "answer": "D"},
+                },
+                "answers": {"1": "B", "2": "D"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rec1 = run.run_batch({"provider": "moonshot", "model": "kimi"}, "bnexam", "m1", "bn", 1, batch, root=tmp_path)
+    assert calls == []
+    assert rec1["answers"] == {"1": "B", "2": "D"}
+
+    # Case 3: legacy empty record with no "single" key MUST still be retried.
+    (raw_dir / "bn_02.json").write_text(
+        json.dumps({"model": "m1", "lang": "bn", "batch": 2, "ids": ["1", "2"], "text": "", "answers": {}}),
+        encoding="utf-8",
+    )
+    rec2 = run.run_batch({"provider": "moonshot", "model": "kimi"}, "bnexam", "m1", "bn", 2, batch, root=tmp_path)
+    assert len(calls) == 1
+    assert rec2["answers"] == {"1": "A", "2": "B"}

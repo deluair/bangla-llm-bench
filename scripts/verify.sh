@@ -29,7 +29,8 @@ patterns = [
     ("absolute /home/ path", re.compile(r"/home/[A-Za-z0-9_.-]+")),
     ("personal @gmail.com email", re.compile(r"[A-Za-z0-9._%+-]+@gmail\.com", re.IGNORECASE)),
     ("exposed API key/token", re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|xoxb-[0-9A-Za-z-]+)")),
-    ("private tailnet hostname", re.compile(r"tail[0-9a-f]+\.ts\.net", re.IGNORECASE)),
+    ("private tailnet hostname", re.compile(r"(?:tail[0-9a-f]+\.ts\.net|\btailscale\b)", re.IGNORECASE)),
+    ("private VPS host/IP", re.compile(r"(?:ovh\.us|\b40\.160\.\d+\.\d+)", re.IGNORECASE)),
     ("private fleet hostname", re.compile(r"\b(agentbox[23]?|dulalm[45]|macmini)\b", re.IGNORECASE)),
 ]
 

@@ -43,7 +43,6 @@ SINGLE = {
     "num": "Solve this math word problem. End your reply with a line of the form: ANSWER: <number>\n\n",
 }
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-NUM = r"-?[\d০-৯][\d০-৯,]*(?:\.[\d০-৯]+)?"
 # Signed number with optional currency ($/৳) before or after minus (e.g. "-$82.5", "৳-500", "৳৫০০").
 SIGNED_CURR_NUM = r"(?:-\s*(?:\\?\$|৳)\s*|\s*(?:\\?\$|৳)\s*-?|-?)[\d০-৯][\d০-৯,]*(?:\.[\d০-৯]+)?"
 NON_RETRYABLE_HTTP_CODES = frozenset({400, 401, 403, 404})
@@ -290,14 +289,33 @@ def _is_permanent_batch_error(rec: dict) -> bool:
     return any(f"HTTPError {code}" in err for code in NON_RETRYABLE_HTTP_CODES)
 
 
+def _all_resolved_via_single(valid_ids: set[str], existing_single: dict) -> bool:
+    if not valid_ids:
+        return False
+    for item_id in valid_ids:
+        prev = existing_single.get(item_id) or {}
+        if prev.get("answer") is not None:
+            continue
+        if any(f"HTTPError {code}" in (prev.get("error") or "") for code in NON_RETRYABLE_HTTP_CODES):
+            continue
+        return False
+    return True
+
+
 def run_batch(cfg: dict, task: str, key: str, lang: str, idx: int, batch: list[dict], root: Path = ROOT) -> dict:
     kind = batch[0]["type"]
     valid_ids = {str(it["id"]) for it in batch}
     path = root / "results/raw" / task / key / f"{lang}_{idx:02d}.json"
     rec = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     existing_single = rec.get("single", {}) if rec else {}
-    # Do not re-run (or wipe paid single re-asks on) a batch that already failed with a permanent HTTP 4xx error.
-    need_batch_call = rec is None or (not _is_permanent_batch_error(rec) and (rec.get("error") or not rec.get("text")))
+    # Skip re-calling (and re-billing) batches that already completed cleanly (even with empty visible text
+    # after reasoning-token exhaustion), failed with a permanent HTTP 4xx, or resolved every item via single.
+    already_completed_batch = rec is not None and (
+        _is_permanent_batch_error(rec)
+        or (not rec.get("error") and (bool(rec.get("text")) or "single" in rec))
+        or _all_resolved_via_single(valid_ids, existing_single)
+    )
+    need_batch_call = not already_completed_batch
     if need_batch_call:
         t0 = time.time()
         r = call(cfg, build_prompt(batch, lang))

@@ -6,7 +6,7 @@ The suite evaluates 18 models across 5 frontier, 6 mid-size, and 7 laptop/small 
 
 ### Economic & Digital-Access Context
 
-Language-induced accuracy and tokenization gaps are directly consequential for digital access in Bangladesh. Official primary statistics (verified 2026-12-25) place Bangladesh at **139.95 million internet subscribers** (`124.24 million` mobile internet, `15.71 million` ISP/PSTN) and **191.95 million mobile subscribers** ([BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59)), within a population of **174.81 million** and provisional per-capita GDP of **USD 2,866** ([BBS FY2025-26 Provisional National Accounts](https://bbs.gov.bd/pages/static-pages/6922df6e933eb65569e21f3f)). Roughly **17.95 million** post-primary students ([BANBEIS *Bangladesh Education Statistics 2025*](https://banbeis.gov.bd/pages/files/annual-education-statistics-2026-6iav4j-6abb61ee54b917a30a16991c)) and **20.18 million** primary students (DPE *APSS 2024*) sit inside the national examination pipeline reflected in `bnexam`. When Bengali consumes **1.17x to 5.22x** as many tokens as semantically identical English (`1.62x–5.22x` outside Gemma 3), Bangladeshi developers, students, and public agencies face an implicit **17%–422% language surcharge** on USD-billed APIs (at `124.91 BDT/USD` interbank weighted average as of 2026-12-24, [Bangladesh Bank](https://www.bb.org.bd/en/index.php/econdata/exchangerate)) alongside a **15%–81% reduction in effective context window**.
+Language-induced accuracy and tokenization gaps are directly consequential for digital access in Bangladesh. Official primary statistics (verified 2026-12-25) place Bangladesh at **139.95 million internet subscribers** (`124.24 million` mobile internet, `15.71 million` ISP/PSTN; [BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59)) and **191.95 million mobile subscribers** ([BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922dda8933eb65569e15c3d)), within a population of **174.81 million** and provisional per-capita GDP of **USD 2,866** ([BBS FY2025-26 Provisional National Accounts](https://bbs.gov.bd/pages/static-pages/6922df6e933eb65569e21f3f)). Roughly **17.95 million** post-primary students ([BANBEIS *Bangladesh Education Statistics 2025*](https://banbeis.gov.bd/pages/files/annual-education-statistics-2026-6iav4j-6abb61ee54b917a30a16991c)) and **20.18 million** primary students (DPE *APSS 2024*) sit inside the national examination pipeline reflected in `bnexam`. When Bengali consumes **1.17x to 5.22x** as many tokens as semantically identical English (`1.62x–5.22x` outside Gemma 3), Bangladeshi developers, students, and public agencies face an implicit **17%–422% language surcharge** on USD-billed APIs (at `124.91 BDT/USD` interbank weighted average as of 2026-12-24, [Bangladesh Bank](https://www.bb.org.bd/en/index.php/econdata/exchangerate)) alongside a **15%–81% reduction in effective context window**.
 
 ## Key Empirical Findings
 
@@ -51,8 +51,8 @@ Results snapshot as of 2026-09-28 (14 models complete on all four tracks). Score
 Implemented in pure Python stdlib in [bench/stats.py](bench/stats.py) and executed by [bench/score.py](bench/score.py):
 
 - **Design-aware paired bootstrap (`gap_lo`, `gap_hi`, 5,000 resamples, `seed=0`):**
-  - **MMLU** uses **within-stratum paired bootstrap** across all 57 subjects (`5` items per stratum), reducing CI widths by 10–21% relative to i.i.d. resampling due to cross-subject heterogeneity.
-  - **Belebele** uses **passage-clustered paired bootstrap** across the 258 distinct FLORES passages (`216` single-question passages + `42` two-question pairs), yielding CI widths within ±0.3 pp of i.i.d. resampling and confirming low intra-passage error clustering.
+  - **MMLU** uses **within-stratum paired bootstrap** across all 57 subjects (`5` items per stratum), reducing CI widths by 5.6–21.4% relative to i.i.d. resampling due to cross-subject heterogeneity.
+  - **Belebele** uses **passage-clustered paired bootstrap** across the 258 distinct FLORES passages (`216` single-question passages + `42` two-question pairs), yielding CI widths within ±0.54 pp of i.i.d. resampling (`-0.53` to `+0.54 pp`) and confirming low intra-passage error clustering.
   - **MGSM** uses **i.i.d. paired bootstrap** over the full 250-item test set.
 - **Exact McNemar tests & multiplicity control:** For every paired track, [results/scores.csv](results/scores.csv) records discordant counts (`en_only` = $n_{10}$, `bn_only` = $n_{01}$) and exact two-sided McNemar binomial $p$-values (`mcnemar_p`), avoiding small-sample percentile bootstrap artifacts (e.g., on `mgsm`, `gemini-3-8-flash` has `en_only=1, bn_only=0` where bootstrap hits `0.0000` yet exact McNemar is `p = 1.0`). Pooled across all 835 paired items with Holm–Bonferroni family-wise adjustment across all 14 complete models (`uv run python bench/score.py --diagnostics`), only `gemini-3-8-flash` (`p_holm = 0.286`) and marginally `claude-opus-5-5` (`p = 0.035`, `p_holm = 0.069`) escape a significant penalty.
 - **Adjacent-rank statistical ties (all 1,135 Bangla items):** `#1 gemini-3-8-flash (96.1%)` beats `#2 claude-opus-5-5 (94.4%)` significantly (`31` vs `12` discordant items, `p = 0.0054`), whereas `#2 claude-opus-5-5` vs `#3 gemini-3-1-pro (93.8%)` (`p = 0.441`), `#5 glm-5-3 (89.8%)` vs `#6 claude-sonnet-5 (89.1%)` (`p = 0.480`), `#7 qwen3-8-27b (84.7%)` vs `#8 gpt-oss-120b (83.1%)` (`p = 0.168`), and `#8` vs `#9 gemma-4-26b-a4b (82.2%)` (`p = 0.488`) are statistically tied at $\alpha = 0.05$.
@@ -138,7 +138,7 @@ results/
   scores.csv   # Full per-track metrics, design-aware 95% CIs, en_only/bn_only, mcnemar_p, tokens, costs
   leaderboard.md
   tokens.csv   # RFC-4180 CSV of tokenizer counts across the 285 MMLU items
-tests/         # 45 offline pytest tests (prepare, run, score, stats, tokens, artifact invariants)
+tests/         # 46 offline pytest tests (prepare, run, score, stats, tokens, artifact invariants)
 scripts/
   verify.sh    # Local verification gate (bash syntax, ruff, pytest, leak scan, link check)
 models.toml    # 18-model roster (routes, model IDs, effort levels, size tiers)
@@ -153,7 +153,7 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 # 1. Install runtime + dev dependencies (pandas, pyarrow, tiktoken, tokenizers, pytest, ruff)
 uv sync
 
-# 2. Run the offline verification gate (bash syntax, ruff, 45 pytest tests, leak & link checks)
+# 2. Run the offline verification gate (bash syntax, ruff, 46 pytest tests, leak & link checks)
 bash scripts/verify.sh
 
 # 3. Download upstream datasets and rebuild gitignored data/items/*.jsonl using frozen IDs
@@ -182,7 +182,7 @@ uv run python bench/run.py mmlu gemma-3-4b --limit 2
 ## Caveats & Limitations
 
 - **Translation noise:** Even human-translated datasets contain artifacts. MMLU item 10 renders the group-theory coset `|Ha|` as `|হা|` in Bengali. Paired scores measure the penalty Bengali users actually experience on translated benchmarks, which includes a small share of translation noise.
-- **Parser sensitivity on historical raw traces:** Historical JSON records in [results/raw/](results/raw/) are immutable. During the original 2026-09-28 run, `parse_single()` matched only the English `ANSWER:` marker. Re-evaluating all 30 unanswered items across completed runs with the hardened extractor (`\boxed{...}` and Bengali `উত্তর` markers, verifiable via `bench/score.py --diagnostics`) recovers 4 correct Bengali MGSM solutions for `llama-3-1-8b` (`29.2% -> 30.8%`, `+1.6 pp`; MGSM gap `-28.0 -> -26.4 pp`), while leaving all 13 other complete models unchanged (`+0.0 pp`) and altering zero leaderboard ranks.
+- **Parser sensitivity on historical raw traces:** Historical JSON records in [results/raw/](results/raw/) are immutable. During the original 2026-09-28 run, `parse_single()` matched only the English `ANSWER:` marker. Re-evaluating all 27 unanswered items across the 14 complete models (30 across all completed track runs including `kimi-k2-6` on MMLU) with the hardened extractor (`\boxed{...}` and Bengali `উত্তর` markers; verifiable via `uv run python bench/score.py --diagnostics`) recovers 4 correct Bengali MGSM solutions for `llama-3-1-8b` (`29.2% -> 30.8%`, `+1.6 pp`; MGSM gap `-28.0 -> -26.4 pp`), while leaving all 13 other complete models unchanged (`+0.0 pp`) and altering zero leaderboard ranks.
 - **Content-filter refusals count as wrong:** Permanent `HTTP 400` rejections terminate retries and score `0`. Z.ai's content filter rejects Belebele item 87 (a Panama Papers passage) for `glm-5-3` in both `en` and `bn` (`HTTPError 400`), costing 1 item on each side of the pair.
 - **Sampling uncertainty:** At `n = 250–300` items per track, single-track accuracy carries a standard error of roughly 2–3 percentage points. Consult both the design-aware 95% confidence intervals and exact McNemar `p`-values in [results/scores.csv](results/scores.csv) before over-interpreting close ranks.
 - **Asymmetric pretraining contamination:** Public English MMLU, GSM8K, and FLORES text is more likely to appear in pretraining corpora than its Bengali translations, which can widen the paired gap. The native `bnexam` track has no English original and avoids this asymmetry.

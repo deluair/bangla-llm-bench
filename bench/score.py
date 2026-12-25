@@ -340,6 +340,11 @@ def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> st
         ok_all,
         key=lambda m: (
             -sum(sum(ok_all[m][t]["bn"].values()) / len(items_by_task[t]) for t in tracks),
+            -sum(
+                (sum(ok_all[m][t]["bn"].values()) - sum(ok_all[m][t]["en"].values())) / len(items_by_task[t])
+                for t in PAIRED
+                if t in items_by_task
+            ),
             m,
         ),
     )
