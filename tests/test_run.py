@@ -2,7 +2,9 @@
 
 import io
 import json
+import math
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -322,3 +324,102 @@ def test_run_batch_resume_skips_completed_empty_text_and_single_recovered_batche
     rec2 = run.run_batch({"provider": "moonshot", "model": "kimi"}, "bnexam", "m1", "bn", 2, batch, root=tmp_path)
     assert len(calls) == 1
     assert rec2["answers"] == {"1": "A", "2": "B"}
+
+
+def test_unicode_minus_negative_zero_and_prose_after_answers():
+    # Unicode minus (U+2212) and en-dash (U+2013) normalize cleanly; -0 normalizes to +0.0; underscores/bools rejected.
+    assert run.to_number("−42") == -42.0
+    assert run.to_number("–18.5") == -18.5
+    assert run.to_number("−$82.5") == -82.5
+    assert run.to_number("৳−৫০০") == -500.0
+    z = run.to_number("-0")
+    assert z == 0.0 and math.copysign(1.0, z) == 1.0
+    assert run.to_number("1_000") is None
+    assert run.to_number(True) is None  # type: ignore[arg-type]
+
+    assert run.parse_single("Final ANSWER: −$12.5", kind="num") == -12.5
+    assert run.parse_single("উত্তরঃ −৪৫", kind="num") == -45.0
+
+    # Trailing prose mentioning "answers" or empty "answers": must not discard the valid JSON block before it.
+    mcq_reply = '{"answers": {"1": "B", "2": "D"}}\nI verified all "answers" carefully.'
+    assert run.parse_answers(mcq_reply, kind="mcq", valid_ids={"1", "2"}) == {"1": "B", "2": "D"}
+
+    num_reply = '{"answers": {"0": "−$15", "1": "৳−২০০"}}\nNote on "answers": double-checked.'
+    assert run.parse_answers(num_reply, kind="num", valid_ids={"0", "1"}) == {"0": -15.0, "1": -200.0}
+
+
+def test_run_batch_auth_errors_retry_on_resume_without_doomed_singles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from bench import score
+
+    batch = [
+        {"id": "1", "type": "mcq", "langs": {"en": "[id 1]\nQ1\nA) 1\nB) 2\nC) 3\nD) 4\n"}},
+        {"id": "2", "type": "mcq", "langs": {"en": "[id 2]\nQ2\nA) 1\nB) 2\nC) 3\nD) 4\n"}},
+    ]
+    with pytest.raises(ValueError, match="empty batch"):
+        run.run_batch({"provider": "openrouter", "model": "x"}, "mmlu", "m1", "en", 0, [], root=tmp_path)
+
+    state = {"expired": True}
+    calls: list[str] = []
+
+    def fake_call(cfg, prompt):
+        calls.append(prompt)
+        if state["expired"]:
+            return {"text": "", "error": "<HTTPError 401: 'Unauthorized'>"}
+        return {"text": '{"answers": {"1": "A", "2": "C"}}', "usage": {"prompt_tokens": 30}}
+
+    monkeypatch.setattr(run, "call", fake_call)
+    rec_err = run.run_batch({"provider": "openrouter", "model": "x"}, "mmlu", "m1", "en", 0, batch, root=tmp_path)
+    # Only 1 batch call fired (no N doomed single re-asks) and record is NOT treated as finished.
+    assert len(calls) == 1
+    assert rec_err["single"] == {}
+    assert score.finished(rec_err) is False
+
+    # After credentials are fixed, resuming MUST retry the 401 batch and succeed cleanly.
+    state["expired"] = False
+    rec_ok = run.run_batch({"provider": "openrouter", "model": "x"}, "mmlu", "m1", "en", 0, batch, root=tmp_path)
+    assert len(calls) == 2
+    assert rec_ok["answers"] == {"1": "A", "2": "C"}
+    assert score.finished(rec_ok) is True
+
+
+def test_cli_validation_and_protocol_guards(monkeypatch: pytest.MonkeyPatch):
+    # CLI rejects invalid arguments cleanly before touching any network or provider.
+    for bad_args, expected in [
+        (["mmlu", "nonexistent-model"], "Unknown model"),
+        (["mmlu", "gemma-3-4b", "--workers", "0"], "--workers must be >= 1"),
+        (["mmlu", "gemma-3-4b", "--limit", "-1"], "--limit must be >= 0"),
+    ]:
+        proc = subprocess.run(
+            [sys.executable, str(run.ROOT / "bench/run.py"), *bad_args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert expected in proc.stderr
+
+    # codex CLI non-zero exit code must raise even if last.txt contains partial output.
+    def fake_codex_nonzero(cmd, **kwargs):
+        out_path = Path(cmd[cmd.index("-o") + 1])
+        out_path.write_text("partial", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="quota exceeded")
+
+    monkeypatch.setattr(subprocess, "run", fake_codex_nonzero)
+    with pytest.raises(RuntimeError, match="codex rc=1"):
+        run.call_cli("codex", "gpt-6-astra", "prompt", {})
+
+    # call_api rejects non-dict JSON payloads cleanly.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "dummy")
+
+    class ListResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=900: ListResp(b"[]"))
+    with pytest.raises(RuntimeError, match="unexpected JSON payload type"):
+        run.call_api("openrouter", "qwen/qwen3-8b", "hi", {})

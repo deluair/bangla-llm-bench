@@ -40,6 +40,8 @@ def mcnemar_exact_p(n10: int, n01: int) -> float:
     for X ~ Binomial(n10 + n01, 0.5), capped at 1.0. Uses exact ldexp arithmetic for
     n <= 1000 and log-gamma log-sum-exp for larger n to avoid floating-point underflow.
     """
+    if isinstance(n10, bool) or isinstance(n01, bool) or not isinstance(n10, int) or not isinstance(n01, int):
+        raise ValueError(f"Discordant counts must be integers, got ({n10!r}, {n01!r})")
     if n10 < 0 or n01 < 0:
         raise ValueError(f"Discordant counts must be non-negative, got ({n10}, {n01})")
     n = n10 + n01
@@ -50,7 +52,7 @@ def mcnemar_exact_p(n10: int, n01: int) -> float:
         return 1.0
     if n <= 1000:
         tail = sum(math.comb(n, i) for i in range(k + 1))
-        return min(1.0, math.ldexp(2.0 * tail, -n))
+        return min(1.0, math.ldexp(float(tail), 1 - n))
 
     log_n_fact = math.lgamma(n + 1)
     log_half_n = -n * math.log(2.0)
@@ -69,7 +71,7 @@ def holm_bonferroni(pvals: Sequence[float]) -> list[float]:
     if m == 0:
         return []
     for p in pvals:
-        if not (0.0 <= p <= 1.0) or math.isnan(p):
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) or not (0.0 <= p <= 1.0):
             raise ValueError(f"p-value must be in [0, 1], got {p!r}")
     order = sorted(range(m), key=lambda i: pvals[i])
     adjusted = [0.0] * m
@@ -83,8 +85,12 @@ def holm_bonferroni(pvals: Sequence[float]) -> list[float]:
 
 def wilson_ci(k: int, n: int, z: float = Z_95) -> tuple[float, float]:
     """Return Wilson score confidence interval (lo, hi) for binomial proportion k/n."""
+    if isinstance(k, bool) or isinstance(n, bool) or not isinstance(k, int) or not isinstance(n, int):
+        raise ValueError(f"Binomial counts must be integers, got k={k!r}, n={n!r}")
     if n < 0 or k < 0 or k > n:
         raise ValueError(f"Invalid binomial counts k={k}, n={n}")
+    if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z < 0.0:
+        raise ValueError(f"z must be finite and non-negative, got {z!r}")
     if n == 0:
         return 0.0, 1.0
     p = k / n
@@ -95,6 +101,24 @@ def wilson_ci(k: int, n: int, z: float = Z_95) -> tuple[float, float]:
     lo = 0.0 if k == 0 else max(0.0, center - half)
     hi = 1.0 if k == n else min(1.0, center + half)
     return lo, hi
+
+
+def _validate_bootstrap_params(reps: int, alpha: float) -> None:
+    if isinstance(reps, bool) or not isinstance(reps, int) or reps < 1:
+        raise ValueError(f"reps must be >= 1, got {reps!r}")
+    if (
+        isinstance(alpha, bool)
+        or not isinstance(alpha, (int, float))
+        or not math.isfinite(alpha)
+        or not (0.0 < alpha < 1.0)
+    ):
+        raise ValueError(f"alpha must lie in (0, 1), got {alpha!r}")
+
+
+def _validate_finite_diffs(diffs: Sequence[int | float]) -> None:
+    for x in diffs:
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+            raise ValueError(f"Bootstrap differences must be finite numbers, got {x!r}")
 
 
 def _percentile_bounds(sorted_vals: list[float], alpha: float) -> tuple[float, float]:
@@ -110,10 +134,10 @@ def bootstrap_ci(
     diffs: Sequence[int | float], reps: int = 5000, seed: int = 0, alpha: float = 0.05
 ) -> tuple[float, float]:
     """Paired i.i.d. percentile bootstrap confidence interval for the mean of diffs."""
-    if reps < 1:
-        raise ValueError(f"reps must be >= 1, got {reps}")
+    _validate_bootstrap_params(reps, alpha)
     if not diffs:
         return 0.0, 0.0
+    _validate_finite_diffs(diffs)
     rng = random.Random(seed)
     n = len(diffs)
     means = sorted(sum(rng.choice(diffs) for _ in range(n)) / n for _ in range(reps))
@@ -124,9 +148,10 @@ def stratified_bootstrap_ci(
     strata_diffs: Sequence[Sequence[int | float]], reps: int = 5000, seed: int = 0, alpha: float = 0.05
 ) -> tuple[float, float]:
     """Within-stratum paired bootstrap CI for stratified designs (e.g., MMLU 57 subjects)."""
-    if reps < 1:
-        raise ValueError(f"reps must be >= 1, got {reps}")
+    _validate_bootstrap_params(reps, alpha)
     non_empty = [s for s in strata_diffs if s]
+    for stratum in non_empty:
+        _validate_finite_diffs(stratum)
     total_n = sum(len(s) for s in non_empty)
     if total_n == 0:
         return 0.0, 0.0
@@ -147,9 +172,10 @@ def cluster_bootstrap_ci(
     cluster_diffs: Sequence[Sequence[int | float]], reps: int = 5000, seed: int = 0, alpha: float = 0.05
 ) -> tuple[float, float]:
     """Cluster-robust paired bootstrap CI resampling clusters with replacement (e.g., Belebele passages)."""
-    if reps < 1:
-        raise ValueError(f"reps must be >= 1, got {reps}")
+    _validate_bootstrap_params(reps, alpha)
     non_empty = [c for c in cluster_diffs if c]
+    for cluster in non_empty:
+        _validate_finite_diffs(cluster)
     if not non_empty:
         return 0.0, 0.0
     rng = random.Random(seed)

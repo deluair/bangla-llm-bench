@@ -68,3 +68,14 @@ def test_count_tokens_and_csv_quoting_with_commas(tmp_path: Path):
     assert None not in parsed[0]
     assert int(parsed[0]["tokens_en"]) > 0
     assert int(parsed[0]["tokens_bn"]) > 0
+    assert not (tmp_path / "tokens.csv.tmp").exists()
+
+
+def test_text_fallback_preserves_short_and_non_mcq_lines():
+    # Fewer than 4 lines and no option prefixes: must NOT slice off 3 chars or prepend a blank line.
+    short_item = {"id": "99", "langs": {"en": "[id 99]\nHello\nWorld\n"}}
+    assert tokens.text(short_item, "en") == "Hello\nWorld"
+
+    # Partial option headers strip only matching prefixes and preserve plain lines intact.
+    partial_item = {"id": "100", "langs": {"en": "[id 100]\nStem\nA) opt A\nB) opt B\n"}}
+    assert tokens.text(partial_item, "en") == "Stem\nopt A\nopt B"

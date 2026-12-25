@@ -132,3 +132,24 @@ def test_leaderboard_matches_scores_and_readme():
     assert match is not None, "README.md missing LEADERBOARD markers"
     readme_table = "\n".join(line for line in match.group(1).splitlines() if line.startswith("|")) + "\n"
     assert readme_table == leaderboard_md
+
+
+def test_raw_traces_structural_invariants_and_readme_file_count():
+    raw_files = sorted((ROOT / "results/raw").rglob("*.json"))
+    assert len(raw_files) == 3062
+
+    seen_keys: set[tuple[str, str, str, int | str]] = set()
+    for p in raw_files:
+        rec = json.loads(p.read_text(encoding="utf-8"))
+        assert isinstance(rec, dict), p
+        assert "lang" in rec and "ids" in rec, p
+        task = p.parent.parent.name
+        model = p.parent.name
+        bid = score._batch_key(rec, p)
+        key = (task, model, rec["lang"], bid)
+        assert key not in seen_keys, f"Duplicate batch key {key} in {p}"
+        seen_keys.add(key)
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"{len(raw_files):,} JSON batch files" in readme
+    assert f"{len(raw_files):,} files" in readme

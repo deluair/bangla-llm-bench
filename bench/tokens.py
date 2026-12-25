@@ -36,7 +36,7 @@ def text(it: dict, lang: str) -> str:
                 break
             search_idx -= 1
     if len(opt_indices) != 4:
-        return "\n".join(["\n".join(lines[:-4])] + [o[3:] for o in lines[-4:]])
+        return "\n".join(OPTION_HEADER_RE.sub(r"\2", line) for line in lines)
     out = list(lines)
     for idx in opt_indices.values():
         out[idx] = out[idx][3:]
@@ -56,8 +56,13 @@ TOKENIZERS: list[tuple[str, Callable[[], Callable]]] = [
 
 
 def load_mmlu_items(root: Path = ROOT) -> list[dict]:
-    with open(root / "data/items/mmlu.jsonl", encoding="utf-8") as fh:
-        return [json.loads(line) for line in fh]
+    path = root / "data/items/mmlu.jsonl"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Item file not found: {path}. Run 'uv run python bench/prepare.py' first."
+        )
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
 
 
 def _token_len(encoded) -> int:
@@ -81,10 +86,12 @@ def count_tokens(items: list[dict], tokenizers=TOKENIZERS) -> list[tuple[str, in
 
 def write_tokens_csv(rows: list[tuple[str, int, int, str]], path: Path = ROOT / "results/tokens.csv") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["tokenizer", "tokens_en", "tokens_bn", "bn_over_en"])
         writer.writerows(rows)
+    tmp.replace(path)
 
 
 def main() -> None:

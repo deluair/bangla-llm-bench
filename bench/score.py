@@ -73,19 +73,25 @@ def load_roster(root: Path = ROOT) -> dict[str, dict]:
 
 
 def load_items(task: str, root: Path = ROOT) -> dict[str, dict]:
-    with open(root / f"data/items/{task}.jsonl", encoding="utf-8") as f:
-        return {it["id"]: it for it in map(json.loads, f)}
+    path = root / f"data/items/{task}.jsonl"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Item file not found: {path}. Run 'uv run python bench/prepare.py' first."
+        )
+    with open(path, encoding="utf-8") as f:
+        return {it["id"]: it for it in (json.loads(line) for line in f if line.strip())}
 
 
 def correct(it: dict, pred) -> int:
-    if pred is None:
+    if pred is None or isinstance(pred, bool):
         return 0
     if it["type"] == "num":
         try:
             val = float(pred)
+            ans = float(it["answer"])
         except (TypeError, ValueError):
             return 0
-        return int(math.isfinite(val) and abs(val - it["answer"]) < 1e-6)
+        return int(math.isfinite(val) and math.isfinite(ans) and abs(val - ans) < 1e-6)
     return int(pred == it["answer"])
 
 
@@ -112,26 +118,48 @@ def finished(r: dict) -> bool:
     return True
 
 
+def _finite_cost(raw) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) and val >= 0.0 else None
+
+
 def _record_cost(rec: dict) -> float | None:
     """Sum recorded batch and single re-ask costs; return None if the provider reports no cost fields."""
     total = 0.0
     reported = False
     u = rec.get("usage") or {}
-    if "cost" in u and u["cost"] is not None:
-        total += float(u["cost"])
-        reported = True
-    elif rec.get("cost_usd") is not None:
-        total += float(rec["cost_usd"])
+    c = _finite_cost(u.get("cost"))
+    if c is None:
+        c = _finite_cost(rec.get("cost_usd"))
+    if c is not None:
+        total += c
         reported = True
     for entry in (rec.get("single") or {}).values():
+        if not isinstance(entry, dict):
+            continue
         su = entry.get("usage") or {}
-        if "cost" in su and su["cost"] is not None:
-            total += float(su["cost"])
-            reported = True
-        elif entry.get("cost_usd") is not None:
-            total += float(entry["cost_usd"])
+        sc = _finite_cost(su.get("cost"))
+        if sc is None:
+            sc = _finite_cost(entry.get("cost_usd"))
+        if sc is not None:
+            total += sc
             reported = True
     return total if reported else None
+
+
+def _batch_key(rec: dict, path: Path) -> int | str:
+    raw = rec.get("batch", path.stem.rsplit("_", 1)[-1])
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    try:
+        return int(str(raw))
+    except ValueError:
+        return str(raw)
 
 
 def load_run(task: str, key: str, root: Path = ROOT):
@@ -147,20 +175,20 @@ def load_run(task: str, key: str, root: Path = ROOT):
     cost_total = 0.0
     cost_reported = False
     single = 0
-    done: dict[str, int] = {}
+    done_batches: dict[str, set[int | str]] = defaultdict(set)
     for f in sorted((root / "results/raw" / task / key).glob("*.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
         lang = r["lang"]
+        batch_id = _batch_key(r, f)
         if finished(r):
-            done[lang] = done.get(lang, 0) + 1
+            done_batches[lang].add(batch_id)
         got.setdefault(lang, {}).update(r.get("answers") or {})
         single += sum(
-            1 for k, v in r.get("single", {}).items()
-            if v.get("answer") is not None and k not in r.get("answers_batch", {})
+            1 for k, v in (r.get("single") or {}).items()
+            if isinstance(v, dict) and v.get("answer") is not None and k not in (r.get("answers_batch") or {})
         )
         u = r.get("usage") or {}
         pt = u.get("prompt_tokens") or 0
-        batch_id = r.get("batch", f.stem.rsplit("_", 1)[-1])
         if pt > 0:
             ptok_by_batch.setdefault(batch_id, {})[lang] = pt
         rec_cost = _record_cost(r)
@@ -170,6 +198,7 @@ def load_run(task: str, key: str, root: Path = ROOT):
     matched_en = sum(b["en"] for b in ptok_by_batch.values() if b.get("en", 0) > 0 and b.get("bn", 0) > 0)
     matched_bn = sum(b["bn"] for b in ptok_by_batch.values() if b.get("en", 0) > 0 and b.get("bn", 0) > 0)
     ptok = {"en": matched_en, "bn": matched_bn} if matched_en > 0 else {}
+    done = {lang: len(ids) for lang, ids in done_batches.items()}
     return got, ptok, (cost_total if cost_reported else None), single, done
 
 
@@ -253,38 +282,55 @@ def score_all(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> tuple[list[
     return rows, incomplete
 
 
+def _signed_pp(x: float) -> str:
+    val = 0.0 if abs(x) < 1e-12 else x
+    return f"{100 * val:+.1f}"
+
+
 def format_leaderboard(
     rows: list[dict], tracks: dict[str, str] = TRACKS, paired: list[str] = PAIRED
 ) -> tuple[str, int, int]:
     """Build the markdown leaderboard table for models complete on all tracks."""
+    if not tracks:
+        return "", 0, 0
+    active_paired = [t for t in paired if t in tracks]
+    unpaired = [t for t in tracks if t not in active_paired]
     by: dict[str, dict[str, dict]] = {}
     for r in rows:
         by.setdefault(r["model"], {})[r["task"]] = r
     complete = {m: t for m, t in by.items() if all(k in t for k in tracks)}
+    header_parts = ["Rank", "Model", "Size", "Bangla score"]
+    for t in active_paired:
+        header_parts.extend([f"{tracks[t]} en", f"{tracks[t]} bn", "gap"])
+    for t in unpaired:
+        header_parts.append(f"{tracks[t]} bn")
+    if active_paired:
+        header_parts.append("Mean gap")
     lines = [
-        "| Rank | Model | Size | Bangla score | "
-        + " | ".join(f"{tracks[t]} en | {tracks[t]} bn | gap" for t in paired)
-        + " | BD exams bn | Mean gap |",
-        "|" + "---|" * (4 + 3 * len(paired) + 2),
+        "| " + " | ".join(header_parts) + " |",
+        "|" + "---|" * len(header_parts),
     ]
     order = sorted(
         complete,
         key=lambda m: (
             -sum(complete[m][t]["bn"] for t in tracks),
-            -sum(complete[m][t]["gap"] for t in paired),
+            -sum(complete[m][t]["gap"] for t in active_paired),
             m,
         ),
     )
     for rank, m in enumerate(order, 1):
         t = complete[m]
+        size_label = next(iter(t.values()))["size"]
         score = sum(t[k]["bn"] for k in tracks) / len(tracks)
-        gaps = sum(t[k]["gap"] for k in paired) / len(paired)
-        cells = [f"{pct(t[k]['en'])} | {pct(t[k]['bn'])} | {100 * t[k]['gap']:+.1f}" for k in paired]
-        lines.append(
-            f"| {rank} | {m} | {t['mmlu']['size']} | **{pct(score)}** | "
-            + " | ".join(cells)
-            + f" | {pct(t['bnexam']['bn'])} | {100 * gaps:+.1f} |"
-        )
+        row_parts = [str(rank), m, size_label, f"**{pct(score)}**"]
+        for k in active_paired:
+            row_parts.extend([pct(t[k]["en"]), pct(t[k]["bn"]), _signed_pp(t[k]["gap"])])
+        for k in unpaired:
+            row_parts.append(pct(t[k]["bn"]))
+        if active_paired:
+            gaps = sum(t[k]["gap"] for k in active_paired) / len(active_paired)
+            row_parts.append(_signed_pp(gaps))
+        lines.append("| " + " | ".join(row_parts) + " |")
     return "\n".join(lines) + "\n", len(complete), len(by) - len(complete)
 
 
@@ -348,33 +394,42 @@ def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> st
             m,
         ),
     )
-    lines: list[str] = ["### Pooled 835-Item Paired Inference (Exact McNemar + Holm-Bonferroni)"]
+    paired_tracks = [t for t in PAIRED if t in items_by_task and items_by_task[t]]
+    n_paired = sum(len(items_by_task[t]) for t in paired_tracks)
+    lines: list[str] = [f"### Pooled {n_paired}-Item Paired Inference (Exact McNemar + Holm-Bonferroni)"]
     pooled = []
-    n_paired = sum(len(items_by_task[t]) for t in PAIRED)
-    for m in order:
-        n10 = n01 = 0
-        for t in PAIRED:
-            _, t10, t01, _ = paired_contingency(
-                [ok_all[m][t]["en"][i] for i in items_by_task[t]],
-                [ok_all[m][t]["bn"][i] for i in items_by_task[t]],
+    if n_paired > 0:
+        for m in order:
+            n10 = n01 = 0
+            for t in paired_tracks:
+                _, t10, t01, _ = paired_contingency(
+                    [ok_all[m][t]["en"][i] for i in items_by_task[t]],
+                    [ok_all[m][t]["bn"][i] for i in items_by_task[t]],
+                )
+                n10 += t10
+                n01 += t01
+            p = mcnemar_exact_p(n10, n01)
+            pooled.append((m, roster[m]["size"], (n01 - n10) / n_paired, n10, n01, p))
+        p_holm = holm_bonferroni([row[5] for row in pooled])
+        for (m, sz, gap, n10, n01, p), ph in zip(pooled, p_holm, strict=True):
+            lines.append(
+                f"  {m:20s} ({sz:8s}): gap={100 * gap:+6.2f}pp  en_only={n10:3d}  bn_only={n01:2d}  "
+                f"p={p:.4g}  p_holm={ph:.4g}"
             )
-            n10 += t10
-            n01 += t01
-        p = mcnemar_exact_p(n10, n01)
-        pooled.append((m, roster[m]["size"], (n01 - n10) / n_paired, n10, n01, p))
-    p_holm = holm_bonferroni([row[5] for row in pooled])
-    for (m, sz, gap, n10, n01, p), ph in zip(pooled, p_holm, strict=True):
-        lines.append(
-            f"  {m:20s} ({sz:8s}): gap={100 * gap:+6.2f}pp  en_only={n10:3d}  bn_only={n01:2d}  "
-            f"p={p:.4g}  p_holm={ph:.4g}"
-        )
+    else:
+        lines.append("  None (no paired tracks present).")
 
-    lines.append("\n### Adjacent-Rank Pairwise Significance (All 1,135 Bangla Items)")
+    n_total = sum(len(items) for items in items_by_task.values())
+    lines.append(f"\n### Adjacent-Rank Pairwise Significance (All {n_total:,} Bangla Items)")
     for a, b in zip(order, order[1:], strict=False):
-        sa = sum(sum(ok_all[a][t]["bn"].values()) / len(items_by_task[t]) for t in tracks) / len(tracks)
-        sb = sum(sum(ok_all[b][t]["bn"].values()) / len(items_by_task[t]) for t in tracks) / len(tracks)
+        active_tracks = [t for t in tracks if items_by_task.get(t)]
+        if not active_tracks:
+            break
+        sa = sum(sum(ok_all[a][t]["bn"].values()) / len(items_by_task[t]) for t in active_tracks) / len(active_tracks)
+        sb = sum(sum(ok_all[b][t]["bn"].values()) / len(items_by_task[t]) for t in active_tracks) / len(active_tracks)
         a_only = b_only = 0
-        for t, items in items_by_task.items():
+        for t in active_tracks:
+            items = items_by_task[t]
             for i in items:
                 va, vb = ok_all[a][t]["bn"][i], ok_all[b][t]["bn"][i]
                 if va == 1 and vb == 0:
@@ -401,6 +456,8 @@ def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> st
             lines.append(f"  Tier {tier} (n={len(ms)} models):")
             for dom in ("STEM", "Humanities", "Social Sciences", "Other"):
                 dom_ids = [i for i, it in mmlu_items.items() if MMLU_DOMAINS[it["meta"]["subject"]] == dom]
+                if not dom_ids:
+                    continue
                 en_acc = sum(sum(ok_all[m]["mmlu"]["en"][i] for i in dom_ids) / len(dom_ids) for m in ms) / len(ms)
                 bn_acc = sum(sum(ok_all[m]["mmlu"]["bn"][i] for i in dom_ids) / len(dom_ids) for m in ms) / len(ms)
                 lines.append(
@@ -411,6 +468,8 @@ def format_diagnostics(root: Path = ROOT, tracks: dict[str, str] = TRACKS) -> st
     lines.append("\n### Parser-Sensitivity Check (Hardened Single Extractor on Stored Unanswered Items)")
     recovered: list[str] = []
     for t, items in items_by_task.items():
+        if not items:
+            continue
         kind = next(iter(items.values()))["type"]
         for m in order:
             gained_correct: dict[str, int] = defaultdict(int)

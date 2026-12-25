@@ -294,3 +294,80 @@ def test_score_script_invocable_directly():
     )
     assert proc.returncode == 0
     assert "--diagnostics" in proc.stdout
+
+
+def test_correct_cost_and_load_run_adversarial_edge_cases(tmp_path: Path):
+    # Booleans must never coerce to 1.0/0.0 on numeric items; NaN ground truth never matches.
+    assert score.correct({"id": "1", "type": "num", "answer": 1.0}, True) == 0
+    assert score.correct({"id": "2", "type": "num", "answer": 0.0}, False) == 0
+    assert score.correct({"id": "3", "type": "num", "answer": float("nan")}, 0.0) == 0
+
+    # Non-finite or negative cost metadata must be ignored rather than polluting totals.
+    assert score._record_cost({"usage": {"cost": float("nan")}, "single": {"1": None}}) is None
+    assert score._record_cost({"usage": {"cost": -0.5}, "single": {"1": {"cost_usd": 0.02}}}) == 0.02
+
+    # Mixed batch key types (int 0 vs missing "batch" -> stem "00") must still pair prompt tokens,
+    # and duplicate finished batch records for the same batch index must not inflate completion counts.
+    raw_dir = tmp_path / "results/raw/mmlu/m1"
+    raw_dir.mkdir(parents=True)
+    en_batch = {
+        "lang": "en",
+        "batch": 0,
+        "ids": ["1"],
+        "single": {},
+        "answers": {"1": "A"},
+        "usage": {"prompt_tokens": 100},
+    }
+    (raw_dir / "en_00.json").write_text(json.dumps(en_batch), encoding="utf-8")
+    (raw_dir / "en_00_dup.json").write_text(json.dumps(en_batch), encoding="utf-8")
+    (raw_dir / "bn_00.json").write_text(
+        json.dumps(
+            {"lang": "bn", "ids": ["1"], "single": {}, "answers": {"1": "A"}, "usage": {"prompt_tokens": 250}}
+        ),
+        encoding="utf-8",
+    )
+    _, ptok, cost, _, done = score.load_run("mmlu", "m1", root=tmp_path)
+    assert ptok == {"en": 100, "bn": 250}
+    assert cost is None
+    assert done == {"en": 1, "bn": 1}
+
+
+def test_format_leaderboard_and_diagnostics_on_subset_tracks(tmp_path: Path):
+    # Empty tracks returns empty table without ZeroDivisionError.
+    assert score.format_leaderboard([], tracks={}, paired=[]) == ("", 0, 0)
+
+    # Subset track without mmlu/bnexam works and normalizes -0.0 gap to +0.0.
+    subset_rows = [
+        {"task": "mgsm", "model": "m1", "size": "small", "en": 0.5, "bn": 0.5, "gap": -0.0},
+    ]
+    table, n_comp, n_part = score.format_leaderboard(subset_rows, tracks={"mgsm": "MGSM"}, paired=["mgsm"])
+    assert (n_comp, n_part) == (1, 0)
+    assert "| 1 | m1 | small | **50.0** | 50.0 | 50.0 | +0.0 | +0.0 |" in table
+    assert "-0.0" not in table
+
+    # format_diagnostics on single-domain MMLU subset must not divide by zero on empty domains.
+    (tmp_path / "models.toml").write_text(
+        '[models.m1]\nprovider = "openrouter"\nmodel = "org/m1"\nsize = "small"\n',
+        encoding="utf-8",
+    )
+    items_dir = tmp_path / "data/items"
+    items_dir.mkdir(parents=True)
+    mmlu_item = {
+        "id": "0",
+        "type": "mcq",
+        "answer": "A",
+        "meta": {"subject": "abstract_algebra"},
+        "langs": {"en": "e", "bn": "b"},
+    }
+    (items_dir / "mmlu.jsonl").write_text(json.dumps(mmlu_item) + "\n", encoding="utf-8")
+    raw_dir = tmp_path / "results/raw/mmlu/m1"
+    raw_dir.mkdir(parents=True)
+    for lang, ans in (("en", "A"), ("bn", "A")):
+        (raw_dir / f"{lang}_00.json").write_text(
+            json.dumps({"lang": lang, "batch": 0, "ids": ["0"], "single": {}, "answers": {"0": ans}}),
+            encoding="utf-8",
+        )
+    diag = score.format_diagnostics(root=tmp_path, tracks={"mmlu": "MMLU"})
+    assert "Pooled 1-Item Paired Inference" in diag
+    assert "STEM" in diag
+    assert "Humanities" not in diag

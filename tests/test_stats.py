@@ -105,3 +105,56 @@ def test_bootstrap_validation_and_empty_inputs():
         stats.bootstrap_ci([0, 1], reps=0)
     with pytest.raises(ValueError, match="alpha"):
         stats.bootstrap_ci([0, 1], reps=10, alpha=1.2)
+
+
+def test_mcnemar_exact_p_boundary_continuity_and_type_guards():
+    # Continuity and exactness across the n <= 1000 exact ldexp / n > 1000 log-gamma boundary.
+    p_1000 = stats.mcnemar_exact_p(520, 480)
+    p_1001 = stats.mcnemar_exact_p(520, 481)
+    assert 0.0 < p_1000 < p_1001 < 1.0
+    assert math.isclose(stats.mcnemar_exact_p(1000, 0), math.ldexp(1.0, -999), rel_tol=1e-12)
+    # Extreme tail beyond IEEE-754 float min underflows cleanly to 0.0 without OverflowError.
+    assert stats.mcnemar_exact_p(1100, 0) == 0.0
+    for a, b in ((0, 7), (3, 19), (499, 501), (610, 490)):
+        assert math.isclose(stats.mcnemar_exact_p(a, b), stats.mcnemar_exact_p(b, a), rel_tol=1e-12)
+    with pytest.raises(ValueError, match="integers"):
+        stats.mcnemar_exact_p(True, 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="integers"):
+        stats.mcnemar_exact_p(1.5, 2)  # type: ignore[arg-type]
+
+
+def test_wilson_holm_and_bootstrap_reject_nan_inf_and_invalid_params():
+    # wilson_ci must never produce inverted intervals or NaN bounds.
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        stats.wilson_ci(5, 10, z=-1.96)
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        stats.wilson_ci(5, 10, z=float("nan"))
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        stats.wilson_ci(5, 10, z=float("inf"))
+    with pytest.raises(ValueError, match="integers"):
+        stats.wilson_ci(True, 10)  # type: ignore[arg-type]
+    assert stats.wilson_ci(5, 10, z=0.0) == (0.5, 0.5)
+
+    # holm_bonferroni dominance & permutation invariance + rejection of NaN/Inf/bool.
+    pvals = [0.002, 0.04, 0.015, 0.2, 0.015]
+    adj = stats.holm_bonferroni(pvals)
+    m = len(pvals)
+    for raw, a in zip(pvals, adj, strict=True):
+        assert raw <= a <= min(1.0, m * raw) + 1e-15
+    rev_adj = stats.holm_bonferroni(list(reversed(pvals)))
+    assert list(reversed(rev_adj)) == adj
+    for bad in ([float("nan")], [float("inf")], [-0.01], [True]):
+        with pytest.raises(ValueError, match="p-value"):
+            stats.holm_bonferroni(bad)  # type: ignore[arg-type]
+
+    # Bootstraps validate alpha even on empty input and reject NaN/Inf data.
+    with pytest.raises(ValueError, match="alpha"):
+        stats.bootstrap_ci([], reps=10, alpha=2.0)
+    with pytest.raises(ValueError, match="alpha"):
+        stats.stratified_bootstrap_ci([], reps=10, alpha=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        stats.bootstrap_ci([0.0, float("nan"), 1.0], reps=10)
+    with pytest.raises(ValueError, match="finite"):
+        stats.stratified_bootstrap_ci([[0.0, float("inf")]], reps=10)
+    with pytest.raises(ValueError, match="finite"):
+        stats.cluster_bootstrap_ci([[0.0, float("-inf")]], reps=10)

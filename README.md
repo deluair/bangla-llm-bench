@@ -6,7 +6,7 @@ The suite evaluates 18 models across 5 frontier, 6 mid-size, and 7 laptop/small 
 
 ### Economic & Digital-Access Context
 
-Language-induced accuracy and tokenization gaps are directly consequential for digital access in Bangladesh. Official primary statistics (verified 2026-12-25) place Bangladesh at **139.95 million internet subscribers** (`124.24 million` mobile internet, `15.71 million` ISP/PSTN; [BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59)) and **191.95 million mobile subscribers** ([BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922dda8933eb65569e15c3d)), within a population of **174.81 million** and provisional per-capita GDP of **USD 2,866** ([BBS FY2025-26 Provisional National Accounts](https://bbs.gov.bd/pages/static-pages/6922df6e933eb65569e21f3f)). Roughly **17.95 million** post-primary students ([BANBEIS *Bangladesh Education Statistics 2025*](https://banbeis.gov.bd/pages/files/annual-education-statistics-2026-6iav4j-6abb61ee54b917a30a16991c)) and **20.18 million** primary students (DPE *APSS 2024*) sit inside the national examination pipeline reflected in `bnexam`. When Bengali consumes **1.17x to 5.22x** as many tokens as semantically identical English (`1.62x–5.22x` outside Gemma 3), Bangladeshi developers, students, and public agencies face an implicit **17%–422% language surcharge** on USD-billed APIs (at `124.91 BDT/USD` interbank weighted average as of 2026-12-24, [Bangladesh Bank](https://www.bb.org.bd/en/index.php/econdata/exchangerate)) alongside a **15%–81% reduction in effective context window**.
+Language-induced accuracy and tokenization gaps are directly consequential for digital access in Bangladesh. Official primary statistics (checked `2026-12-25`) place Bangladesh at **139.95 million internet subscribers** (`124.24 million` mobile internet [`88.77%`], `15.71 million` ISP/PSTN; `79.09%` penetration; [BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59)) and **191.95 million mobile subscribers** ([BTRC, October 2026](https://btrc.gov.bd/pages/static-pages/6922dda8933eb65569e15c3d)), within a population of **174.81 million** and provisional per-capita GDP of **USD 2,866** ([BBS FY2025-26 Provisional National Accounts](https://bbs.gov.bd/pages/static-pages/6922df6e933eb65569e21f3f)). Access is overwhelmingly mobile-first: **66.32%** of `180.15 million` active handsets (`119.47 million`) are smartphones ([BTRC Handset Penetration, November 2026](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-btrc/2026/11/206a915f-7c25-4862-abb4-59db7b5972e1.pdf)), and **75.1%** of households own a smartphone versus **9.1%** owning a computer (`3.6%` rural vs `21.1%` urban in 2024–25; individual internet use 5+ reached **59.2%** in Q4 FY2025-26, [BBS ICT Survey Q4 FY2025-26](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-bbs/2026/8/6e0b2d74-d67c-4870-aa36-bfb35a24b36c.pdf) / [Annual Report 2024-25](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-bbs/2026/6/d3fd947e-bfbe-4d23-9a46-6436bc50f126.pdf)), amplifying the cost of small/on-device model degradation. Roughly **17.95 million** post-primary students (`17,952,580`; [BANBEIS *Education Statistics 2025*](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-banbeis/2026/8/3ad8a7f7-d67c-4753-b8cc-7a6f69f4e80e.pdf)) and **20.18 million** primary students (`20,183,048`; [DPE *APSS 2024*](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-dpe/2024/12/ef18eba7ff1b4cc29f48baf9135a7cc4.pdf)) sit inside the national examination pipeline reflected in `bnexam`. When Bengali consumes **1.17x to 5.22x** as many tokens as semantically identical English (`1.62x–5.22x` outside Gemma 3), Bangladesh's computer-services export sector (**USD 684.15 million** in FY2025-26, `+8.68%` YoY; **USD 177.94 million** in Q1 FY2026-27; [EPB Services Statement](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-epb/2026/8/1cd3ff65-ee03-499f-8ea0-328046d2c98f.docx)), students, and public agencies face an implicit **17%–422% language surcharge** on USD-billed APIs (`124.91 BDT/USD` interbank weighted average as of 2026-12-24, [Bangladesh Bank](https://www.bb.org.bd/econdata/exchange_rate/exchange_rate_24_12_2026.pdf)) alongside a **15%–81% reduction in effective context window**.
 
 ## Key Empirical Findings
 
@@ -119,7 +119,7 @@ Empirical API prompt-token ratios (`bn_en_prompt_tokens` in [results/scores.csv]
 ## Protocol & Accounting Hygiene
 
 - **Uniform prompt format:** Questions are sent in fixed batches (`15` for MMLU/BD exams, `8` for Belebele, `10` for MGSM) with English instructions in both languages so only question content varies (matching OpenAI `simple-evals` MMMLU). Replies must end with a JSON line `{"answers": {"<id>": "<letter or number>"}}`.
-- **Format-resilient scoring with single-item recovery:** `parse_answers` in [bench/run.py](bench/run.py) reads pairs after the final `"answers"` block and filters strictly to valid batch IDs. Any omitted or mistyped-ID question is automatically re-asked alone (`Reply with only the letter` or `ANSWER: <number>`) and stored under `"single"` in the raw JSON. Permanent HTTP `4xx` batches and items are preserved across resumes without re-billing already-completed single re-asks. Bengali digits (`০-৯`), commas, negative currency prefixes (`-$`, `-৳`, `৳-`), LaTeX `\boxed{...}`, and Bengali answer markers (`উত্তরঃ`, `উত্তরটি হল`) are normalized in numeric parsing.
+- **Format-resilient scoring with single-item recovery:** `parse_answers` in [bench/run.py](bench/run.py) scans `"answers":` blocks right-to-left (ignoring trailing prose mentions) and filters strictly to valid batch IDs. Any omitted or mistyped-ID question is automatically re-asked alone (`Reply with only the letter` or `ANSWER: <number>`) and stored under `"single"` in the raw JSON. Prompt-level `HTTP 400` content-filter refusals are preserved across resumes without re-billing completed single re-asks, whereas auth/config errors (`HTTP 401/403/404` or missing API keys) fail fast without firing doomed single calls and remain retryable on resume. Bengali digits (`০-৯`), Unicode minus/en-dash (`−`, `–`), commas, negative currency prefixes (`-$`, `-৳`, `৳-`), LaTeX `\boxed{...}`, and Bengali answer markers (`উত্তরঃ`, `উত্তরটি হল`) are normalized in numeric parsing.
 - **Honest cost accounting:** `api_cost_usd` in [results/scores.csv](results/scores.csv) sums **both batch calls and single re-asks** for routes that report billing metadata (`openrouter` actual spend; `claude` CLI list-price API equivalent on subscription login) and stays blank (`""`) rather than reporting `0.0000` for routes whose responses omit cost fields (`agy`, `deepseek`, `zai`, `moonshot`, `groq`).
 - **Routing and full audit trail:** Defined in [models.toml](models.toml). Frontier Claude, GPT, and Gemini models execute via vendor CLIs (`claude`, `codex`, `agy`) using subscription logins (with vendor API keys stripped from the subprocess environment). Every raw completion, single re-ask, error, token count, and cost figure is preserved under [results/raw/](results/raw/).
 
@@ -138,7 +138,7 @@ results/
   scores.csv   # Full per-track metrics, design-aware 95% CIs, en_only/bn_only, mcnemar_p, tokens, costs
   leaderboard.md
   tokens.csv   # RFC-4180 CSV of tokenizer counts across the 285 MMLU items
-tests/         # 46 offline pytest tests (prepare, run, score, stats, tokens, artifact invariants)
+tests/         # 56 offline pytest tests (prepare, run, score, stats, tokens, artifact invariants)
 scripts/
   verify.sh    # Local verification gate (bash syntax, ruff, pytest, leak scan, link check)
 models.toml    # 18-model roster (routes, model IDs, effort levels, size tiers)
@@ -153,7 +153,7 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 # 1. Install runtime + dev dependencies (pandas, pyarrow, tiktoken, tokenizers, pytest, ruff)
 uv sync
 
-# 2. Run the offline verification gate (bash syntax, ruff, 46 pytest tests, leak & link checks)
+# 2. Run the offline verification gate (bash syntax, ruff, 56 pytest tests, leak & link checks)
 bash scripts/verify.sh
 
 # 3. Download upstream datasets and rebuild gitignored data/items/*.jsonl using frozen IDs
@@ -202,3 +202,12 @@ Code is released under the [MIT License](LICENSE). Question text is not redistri
 ## Citation
 
 If you use this benchmark or its results, cite this repository alongside the upstream datasets: Hendrycks et al. 2021 (MMLU), OpenAI MMMLU, Bandarkar et al. 2024 (Belebele), Shi et al. 2023 (MGSM), and Nahin et al. 2025 (TituLLMs, [arXiv:2502.11187](https://arxiv.org/abs/2502.11187)).
+
+```bibtex
+@misc{hossen2026banglallmbench,
+  author       = {Md Deluair Hossen},
+  title        = {bangla-llm-bench: Paired English-Bengali Accuracy and Tokenizer Penalty Benchmark},
+  year         = {2026},
+  howpublished = {\url{https://github.com/deluair/bangla-llm-bench}}
+}
+```

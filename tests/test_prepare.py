@@ -206,3 +206,42 @@ def test_builders_raise_value_error_on_misalignment(tmp_path: Path):
     mgsm_bn.to_parquet(raw_dir / "mgsm_bn.parquet", index=False)
     with pytest.raises(ValueError, match="250 aligned rows"):
         prepare.build_mgsm(raw_dir=raw_dir, items_dir=items_dir, ids_dir=ids_dir)
+
+
+def test_fetch_rejects_empty_body_and_belebele_validates_answer_num(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    class EmptyResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=300: EmptyResp(b""))
+    with pytest.raises(ValueError, match="Empty download"):
+        prepare.fetch(raw_dir=tmp_path, sources={"empty.csv": "https://example.invalid/empty.csv"})
+    assert not (tmp_path / "empty.csv").exists()
+    assert not (tmp_path / "empty.csv.part").exists()
+
+    # correct_answer_num = "0" must raise ValueError rather than indexing "ABCD"[-1] == "D".
+    raw_dir = tmp_path / "raw"
+    items_dir = tmp_path / "items"
+    ids_dir = tmp_path / "ids"
+    raw_dir.mkdir()
+    bad_row = {
+        "link": "https://example.org/p0",
+        "question_number": 1,
+        "flores_passage": "Passage",
+        "question": "Q?",
+        "mc_answer1": "a",
+        "mc_answer2": "b",
+        "mc_answer3": "c",
+        "mc_answer4": "d",
+        "correct_answer_num": "0",
+    }
+    (raw_dir / "belebele_eng_Latn.jsonl").write_text(json.dumps(bad_row) + "\n\n", encoding="utf-8")
+    (raw_dir / "belebele_ben_Beng.jsonl").write_text(json.dumps(bad_row) + "\n\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid Belebele correct_answer_num"):
+        prepare.build_belebele(raw_dir=raw_dir, items_dir=items_dir, ids_dir=ids_dir)
+
+    with pytest.raises(ValueError, match="non-negative"):
+        prepare.sampled("bad", ["a"], -1, random.Random(0), ids_dir=ids_dir)

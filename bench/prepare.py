@@ -46,6 +46,8 @@ def fetch(raw_dir: Path = RAW, sources: dict[str, str] = SOURCES) -> None:
             with urllib.request.urlopen(req, timeout=300) as resp, open(part, "wb") as out:
                 while chunk := resp.read(65536):
                     out.write(chunk)
+            if part.stat().st_size == 0:
+                raise ValueError(f"Empty download from {url}")
             part.replace(dest)
         except Exception:
             part.unlink(missing_ok=True)
@@ -66,16 +68,24 @@ def write(
 ) -> None:
     items_dir.mkdir(parents=True, exist_ok=True)
     ids_dir.mkdir(parents=True, exist_ok=True)
-    with open(items_dir / f"{task}.jsonl", "w", encoding="utf-8") as f:
+    items_path = items_dir / f"{task}.jsonl"
+    items_tmp = items_path.with_suffix(".jsonl.tmp")
+    with open(items_tmp, "w", encoding="utf-8") as f:
         f.writelines(json.dumps(it, ensure_ascii=False) + "\n" for it in items)
+    items_tmp.replace(items_path)
     tracked_ids = ids if ids is not None else [it["id"] for it in items]
-    (ids_dir / f"{task}.json").write_text(json.dumps(tracked_ids, ensure_ascii=False), encoding="utf-8")
+    ids_path = ids_dir / f"{task}.json"
+    ids_tmp = ids_path.with_suffix(".json.tmp")
+    ids_tmp.write_text(json.dumps(tracked_ids, ensure_ascii=False), encoding="utf-8")
+    ids_tmp.replace(ids_path)
     langs = sorted(items[0]["langs"]) if items else []
     print(f"{task}: {len(items)} items, langs {langs}")
 
 
 def sampled(task: str, population: list[str], k: int, rng: random.Random, ids_dir: Path = IDS) -> list[str]:
     """Reuse the committed id list if present, so every run scores the same items."""
+    if k < 0:
+        raise ValueError(f"Sample size k must be non-negative, got {k}")
     path = ids_dir / f"{task}.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
@@ -132,7 +142,10 @@ def build_belebele(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path =
     rows: dict[tuple[str, int], dict[str, dict]] = {}
     for lang, code in (("bn", "ben_Beng"), ("en", "eng_Latn")):
         with open(raw_dir / f"belebele_{code}.jsonl", encoding="utf-8") as f:
-            for r in map(json.loads, f):
+            for line in f:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
                 rows.setdefault((r["link"], r["question_number"]), {})[lang] = r
     paired = {f"{n}:{link}": v for (link, n), v in rows.items() if len(v) == 2}
     if not all(v["bn"]["correct_answer_num"] == v["en"]["correct_answer_num"] for v in paired.values()):
@@ -140,13 +153,18 @@ def build_belebele(raw_dir: Path = RAW, items_dir: Path = ITEMS, ids_dir: Path =
     ids = sampled("belebele", sorted(paired), 300, random.Random(SEED), ids_dir=ids_dir)
     items = []
     for n, i in enumerate(ids):
+        if i not in paired:
+            raise ValueError(f"Committed Belebele id {i!r} not found in paired source data.")
         v = paired[i]
+        ans_num = int(v["en"]["correct_answer_num"])
+        if ans_num not in (1, 2, 3, 4):
+            raise ValueError(f"Invalid Belebele correct_answer_num {ans_num!r} for {i!r}; expected 1..4.")
         items.append(
             {
                 "id": str(n),
                 "source_key": i,
                 "type": "mcq",
-                "answer": "ABCD"[int(v["en"]["correct_answer_num"]) - 1],
+                "answer": "ABCD"[ans_num - 1],
                 "langs": {
                     lang: mcq(n, r["question"], [r[f"mc_answer{k}"] for k in range(1, 5)], r["flores_passage"])
                     for lang, r in v.items()
